@@ -6,7 +6,8 @@ import tifffile
 from .visualization import count_overlay, review_overlay
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 from .pipeline import ensure_annotation
-from .exclusions import BOUNDARY_REASON, boundary_rows
+from .exclusions import (BOUNDARY_REASON, LENGTH_REASON, MINIMUM_FIBER_LENGTH_NM,
+                         automatic_exclusion_rows, boundary_rows)
 
 
 def csv_bytes(table):
@@ -17,6 +18,15 @@ def boundary_exclusion_log(result):
     fields = ['image_id', 'fiber_id', 'area_px', 'border_touch', 'boundary_distance_px', 'boundary_sides']
     return result.table.loc[boundary_rows(result.table)].reindex(columns=fields).assign(
         boundary_margin_px=result.parameters.get('boundary_margin_px', 0), reason=BOUNDARY_REASON)
+
+
+def length_exclusion_log(result):
+    table = result.table
+    minimum = result.parameters.get('minimum_fiber_length_nm', MINIMUM_FIBER_LENGTH_NM)
+    excluded = table.loc[table.length_excluded] if 'length_excluded' in table else table.iloc[:0]
+    rows = excluded[['image_id', 'fiber_id', 'length_um']].copy()
+    rows['length_nm'] = rows.pop('length_um') * 1000
+    return rows.assign(minimum_length_nm=minimum, reason=LENGTH_REASON)
 
 
 def result_archive(result):
@@ -34,8 +44,9 @@ def result_archive(result):
             buffer = BytesIO()
             tifffile.imwrite(buffer, array)
             archive.writestr(name + ".tiff", buffer.getvalue())
-        archive.writestr("fibers.csv", csv_bytes(result.table.loc[~boundary_rows(result.table)]))
+        archive.writestr("fibers.csv", csv_bytes(result.table.loc[~automatic_exclusion_rows(result.table)]))
         archive.writestr("boundary_exclusions.csv", csv_bytes(boundary_exclusion_log(result)))
+        archive.writestr("length_exclusions.csv", csv_bytes(length_exclusion_log(result)))
         archive.writestr('fiber_id_labels.json',json.dumps(id_labels,indent=2,allow_nan=False))
         summary = {k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in result.summary.items()}
         archive.writestr("summary.json", json.dumps(summary, indent=2, allow_nan=False))

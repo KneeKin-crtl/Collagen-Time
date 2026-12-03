@@ -6,8 +6,9 @@ from collagen.preprocessing import normalize
 from collagen.loading import load_image
 from collagen.pipeline import analyze_pixels, calibrate_analysis, ensure_annotation
 from collagen.segmentation import ThresholdSegmenter
-from collagen.exclusions import boundary_rows, suggest_scale_bar_region, validate_regions
-from collagen.export import boundary_exclusion_log, csv_bytes, result_archive
+from collagen.exclusions import (MINIMUM_FIBER_LENGTH_NM, automatic_exclusion_rows,
+                                 suggest_scale_bar_region, validate_regions)
+from collagen.export import boundary_exclusion_log, csv_bytes, length_exclusion_log, result_archive
 from collagen.validation import comparison_report
 from collagen.workbook import import_workbook, workbook_summary, image_manifest
 from collagen.resources import asset_path
@@ -36,7 +37,7 @@ st.set_page_config(page_title='Collagen Fiber Analyzer', page_icon=str(asset_pat
 laboratory_header()
 with st.container(key='scientific-note'):
     st.caption('Conventional segmentation with optional feedback-trained object classification. Distance-transform width is approximate. Scientific accuracy on real microscopy images has not been established.')
-st.caption('Use originals. Review unclear/bunched candidates. Analysis runs only when you press Analyze image; results reflect the last submitted settings.')
+st.caption('Use originals. Press Analyze image to apply processing settings. Minimum fiber length updates the current results live.')
 with st.container(key='image-upload'):
     st.markdown('<div class="lab-kicker">Image input</div>', unsafe_allow_html=True)
     upload = st.file_uploader('Microscopy image (single plane)', type=['tif', 'tiff', 'png', 'jpg', 'jpeg'])
@@ -56,6 +57,9 @@ if st.session_state.get('request', {}).get('image_key') != image_key:
     st.session_state.pop('fiber_details', None)
 with st.sidebar:
     st.subheader('Processing settings')
+    minimum_length_nm = st.number_input('Minimum Fiber Length (nm)', min_value=0.,
+                                        value=MINIMUM_FIBER_LENGTH_NM, step=10., format='%.3f',
+                                        help='Use 0 to turn off length screening. Changes apply to the current calibrated results.')
     st.caption('Configure the original image, then submit analysis.')
     with st.form('analysis_controls'):
         with st.expander('Image Calibration', expanded=True):
@@ -81,7 +85,6 @@ with st.sidebar:
             research_range = st.checkbox('Enable research-interest diameter range', value=False)
             min_diameter_nm = st.number_input('Minimum fiber diameter (nm)', min_value=0., value=150.)
             max_diameter_nm = st.number_input('Maximum fiber diameter (nm)', min_value=0., value=335.)
-            min_length_um = st.number_input('Minimum fiber length (µm)', min_value=0., value=0.)
             min_area_um2 = st.number_input('Minimum component area (µm²)', min_value=0., value=0., format='%.6f')
             min_width_px = st.number_input('Minimum reliable mean width (pixels)', min_value=0., value=3.)
             boundary_margin = st.number_input('Boundary exclusion margin (pixels)', min_value=0, value=0, step=1,
@@ -130,7 +133,7 @@ if submitted:
         if method=='hysteresis':
             settings['segmentation'].update(low_threshold=hysteresis_low,high_threshold=hysteresis_high)
         filters = SelectionFilters(research_range_enabled=research_range, min_diameter_nm=min_diameter_nm,
-                    max_diameter_nm=max_diameter_nm, min_length_um=min_length_um, min_area_um2=min_area_um2,
+                    max_diameter_nm=max_diameter_nm, min_area_um2=min_area_um2,
                     min_width_px=min_width_px, crossing_policy=crossing_policy)
         request = dict(image_key=image_key, calibration=calibration, settings=settings,
                        scale_bar_review=scale_review, selection_filters=filters.parameters())
@@ -155,7 +158,10 @@ if request is not None and image is not None and request['image_key'] == image_k
         result.parameters.update(source_sha256=hashlib.sha256(data).hexdigest(),
                                  calibration_source='entered by operator for this original image',
                                  scale_bar_review=request['scale_bar_review'])
-        filters = SelectionFilters(**request.get('selection_filters', {}))
+        if minimum_length_nm is None:
+            raise ValueError('Enter a nonnegative minimum fiber length in nm.')
+        selection = {**request.get('selection_filters', {}), 'min_length_um': minimum_length_nm / 1000}
+        filters = SelectionFilters(**selection)
         if filters.research_range_enabled and filters.min_diameter_nm / (request['calibration']*1000) < filters.min_width_px:
             st.warning('Part of the selected diameter range is below your configured reliable mean width in pixels. These dimensions may be unresolved; a range filter cannot establish measurement accuracy.')
         result = reviewed_results(result, upload.name, hashlib.sha256(data).hexdigest(), filters=filters)
@@ -170,7 +176,7 @@ if request is not None and image is not None and request['image_key'] == image_k
                 cols[1].image(ensure_annotation(result), caption='Measured accepted fiber IDs and centerlines; rejected or unmeasurable objects have no ID label')
         with st.container(key='measurement-results'):
             st.subheader('Measurements & results')
-            per_fiber = result.table.loc[~boundary_rows(result.table)]
+            per_fiber = result.table.loc[~automatic_exclusion_rows(result.table)]
             measurement_table(per_fiber)
             st.download_button('Download per-fiber CSV', csv_bytes(per_fiber), 'fibers.csv', 'text/csv')
             boundary_log = boundary_exclusion_log(result)
@@ -179,6 +185,12 @@ if request is not None and image is not None and request['image_key'] == image_k
                     st.dataframe(boundary_log, hide_index=True)
                     st.download_button('Download boundary exclusion log', csv_bytes(boundary_log),
                                        'boundary_exclusions.csv', 'text/csv')
+            length_log = length_exclusion_log(result)
+            if not length_log.empty:
+                with st.expander(f'Minimum length exclusions ({len(length_log)})'):
+                    st.dataframe(length_log, hide_index=True)
+                    st.download_button('Download minimum length exclusion log', csv_bytes(length_log),
+                                       'length_exclusions.csv', 'text/csv')
             if 'included_in_measurement_statistics' in result.table:
                 st.download_button('Download measurable accepted fibers CSV',
                                    csv_bytes(result.table[result.table.included_in_measurement_statistics.astype(bool)]),

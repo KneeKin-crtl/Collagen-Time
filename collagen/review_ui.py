@@ -8,7 +8,7 @@ import streamlit as st
 
 from .editor import fiber_editor, editor_assets, editor_objects, label_sprite
 from .export import csv_bytes
-from .exclusions import boundary_rows
+from .exclusions import automatic_exclusion_rows
 from .feedback import FeedbackStore, fingerprint, feedback_directory, image_identity
 from .learning import retrain
 from .review import ReviewSession
@@ -25,11 +25,12 @@ def request_review_selection(selected_key, request_key):
                                        fiber_id=st.session_state.get(selected_key))
 
 
-def visible_review_objects(table, view_mode):
+def visible_review_objects(table, view_mode, guided=True):
     return [obj for obj in editor_objects(table)
-            if not obj['boundary_excluded'] and (view_mode == 'all'
-            or (view_mode == 'hide_auto' and (obj['accepted'] or obj['manual'] is not None))
-            or (view_mode == 'review' and obj['needs_review']))]
+            if not obj['locked_exclusion'] and (not guided or obj['guided_eligible'])
+            and (view_mode == 'all'
+                 or (view_mode == 'hide_auto' and (obj['accepted'] or obj['manual'] is not None))
+                 or (view_mode == 'review' and obj['needs_review']))]
 
 
 def next_review_object(table, selected=None, view_mode='all'):
@@ -60,12 +61,13 @@ def comparison_editor(result, review=None, image_name='', **kwargs):
     # cache miss requests them again; no image files or datasets are exposed.
     payload = {} if acknowledged else assets
     known_sprites = set(acknowledged.get('sprites', ()))
+    reviewable = ~automatic_exclusion_rows(result.table)
     return fiber_editor(**payload, asset_key=asset_key, objects=editor_objects(result.table),
                         source_image=dict(name=image_name or getattr(review,'image_name',''),
                             sha256=result.parameters.get('source_sha256',''),
                             width=int(result.original.shape[1]),height=int(result.original.shape[0])),
-                        review_progress=dict(total=int((~boundary_rows(result.table)).sum()),
-                            reviewed=int(result.table.manual_classification.notna().sum()) if 'manual_classification' in result.table else 0),
+                        review_progress=dict(total=int(reviewable.sum()),
+                            reviewed=int((result.table.manual_classification.notna() & reviewable).sum()) if 'manual_classification' in result.table else 0),
                         id_sprites=[sprites[item['fiber_id']] for item in result.id_labels
                                     if sprites[item['fiber_id']]['sprite_key'] not in known_sprites],
                         fiber_id_labels=result.id_labels, **kwargs)
@@ -98,6 +100,9 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
 
     key = review.analysis_key
     notice_key, ack_key = 'review_notice-' + key, 'editor_ack-' + key
+    policy_key = review.context.rsplit(':',1)[-1] if filters else ''
+    policy_changed = st.session_state.get('review-policy-' + key) != policy_key
+    st.session_state['review-policy-' + key] = policy_key
     if st.session_state.get('review_context') != review.context:
         st.session_state.pop('archive', None)
         st.session_state.pop('feedback_backup', None)
@@ -107,8 +112,14 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
     pending_selection_key = 'review-next-selection-' + key
     if pending_selection_key in st.session_state:
         st.session_state[selected_key] = st.session_state.pop(pending_selection_key)
-    if selected_key not in st.session_state:
-        st.session_state[selected_key] = next_review_object(result.table)
+    guided = st.session_state.get('review-guided-' + key, True)
+    view_mode = st.session_state.get('review-view-' + key, 'all')
+    ids = ([obj['fiber_id'] for obj in visible_review_objects(result.table, view_mode)]
+           if guided else result.table.loc[~automatic_exclusion_rows(result.table), 'fiber_id'].tolist())
+    selected = st.session_state.get(selected_key)
+    if selected_key not in st.session_state or (policy_changed and selected not in ids):
+        st.session_state[selected_key] = next_review_object(result.table, view_mode=view_mode) if guided else None
+        request_review_selection(selected_key, selection_key)
     summary_cards(result.summary)
     role_locked = store.image_role(review.image_key)
     with st.container(key='dataset-review'):
@@ -129,7 +140,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
     if client_key not in st.session_state:
         st.session_state[client_key] = uuid.uuid4().hex
     event = comparison_editor(result, review=review, context=review.context,
-                         client_key=st.session_state[client_key], policy_key=review.context.rsplit(':',1)[-1] if filters else '',
+                         client_key=st.session_state[client_key], policy_key=policy_key,
                          geometry_key=str(review._mask_signature),
                          selection_request=st.session_state.get(selection_key),
                          **reference_payload(review),
@@ -160,7 +171,8 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
                     raise ValueError('Select a fiber in the current image review.')
                 selected = event.get('fiber_id')
                 if selected is not None and (isinstance(selected, bool) or not isinstance(selected, int)
-                        or selected not in {o['fiber_id'] for o in visible_review_objects(result.table, 'all')}):
+                        or selected not in {o['fiber_id'] for o in visible_review_objects(result.table, 'all',
+                                                                                       guided=event.get('guided') is not False)}):
                     raise ValueError('Select an active visible object.')
                 st.session_state[selected_key] = selected
             elif event.get('action') == 'reference_outline':
@@ -193,6 +205,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
 
     with st.expander('Analysis summary details'):
         st.json(result.summary)
+    st.caption(f"Automatically excluded below minimum fiber length: {result.summary['length_excluded_count']}")
     st.caption(f"Automatically excluded for image boundary contact: {result.summary['boundary_excluded_count']}")
     st.caption(f"Green: {result.summary['review_approved_count']} approved masks · Measured fibers: {result.summary['accepted_measurement_count']}. Green approval and measurement eligibility are separate. CSV review_approved records the highlight; included_in_measurement_statistics records numerical inclusion. Detections and raw measurements are retained.")
     st.caption('Black ID labels identify only measurable accepted fibers and match fiber_id in the CSV opened in Excel. Zoom for dense areas, or hide IDs to inspect boundaries. Click the colored fiber itself to change its review decision.')
@@ -203,10 +216,6 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
 
     with st.expander('Review by object ID and save confirmations', expanded=False):
         st.caption(f'Object classifier: {model_name}. A/R accept/reject the selected object, N advances, Ctrl+Z undoes and Ctrl+Y redoes. In guided review, clicking a different fiber selects it for inspection.')
-        guided = st.session_state.get('review-guided-' + key, True)
-        view_mode = st.session_state.get('review-view-' + key, 'all')
-        ids = ([obj['fiber_id'] for obj in visible_review_objects(result.table, view_mode)]
-               if guided else result.table.loc[~boundary_rows(result.table), 'fiber_id'].tolist())
         if st.session_state.get(selected_key) is not None and st.session_state.get(selected_key) not in ids:
             st.session_state[selected_key] = None
         selected = st.selectbox('Object ID', ids, index=None, key=selected_key, disabled=not ids,

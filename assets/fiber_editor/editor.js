@@ -37,7 +37,7 @@ function controls(){
   $('resolve').disabled=disabled || barrier() || state?.mode!=='review';
   for(const id of ['undo','redo'])$(id).disabled=disabled || barrier() || state?.mode==='reference';
   $('next').disabled=disabled || barrier() || state?.mode!=='review';
-  for(const id of ['clickMode','viewMode','shortcuts','showIds','zoom','diagnostics','guided'])$(id).disabled=!ready;
+  for(const id of ['clickMode','viewMode','shortcuts','showIds','showShort','zoom','diagnostics','guided'])$(id).disabled=!ready;
   $('guided').disabled=disabled || barrier();
   $('clickMode').disabled=disabled;
   $('save').disabled=disabled || pending().length>0 || !['outline','reference'].includes(state?.mode) || state.points.length<3;
@@ -53,9 +53,9 @@ function controls(){
     state?.clickMode==='toggle'?'Review mode · left-click toggles approval / right-click rejects':'Review mode · left-click approves / right-click rejects';
   $('diagnostic-panel').hidden=!state?.diagnostics;
 }
-function visible(obj){return obj && (state.viewMode==='all' ||
+function visible(obj){return obj && (!obj.length_excluded || state.showShort) && (state.viewMode==='all' ||
   (state.viewMode==='hide_auto' ? obj.accepted || obj.manual!==null : obj.needs_review));}
-function selectable(obj){return visible(obj) && !obj.boundary_excluded;}
+function selectable(obj){return visible(obj) && !obj.locked_exclusion && (!state.guided || obj.guided_eligible);}
 function nextReviewId(after=null,direction=1,exclude=null){
   const ids=Array.from(objects.values()).filter(o=>selectable(o) && o.manual===null && o.fiber_id!==exclude)
     .map(o=>o.fiber_id).sort((a,b)=>a-b);
@@ -141,7 +141,7 @@ function paintRect(rect){
     const obj=objects.get(id);if(!visible(obj))continue;
     const p=(row*width+col)*4;
     const color=obj.approved?APPROVED_RGB:REJECTED_RGB;
-    const opacity=obj.boundary_excluded?1:OVERLAY_OPACITY;
+    const opacity=obj.locked_exclusion?1:OVERLAY_OPACITY;
     for(let channel=0;channel<3;channel++)
       pixels[p+channel]=Math.round((1-opacity)*pixels[p+channel]+opacity*color[channel]);
   }
@@ -168,7 +168,7 @@ function reconcile(previous){
   const changed=new Set();
   for(const [id,obj] of objects){const old=previous.get(id);
     if(!old || old.approved!==obj.approved || old.accepted!==obj.accepted || old.measurable!==obj.measurable ||
-       old.manual!==obj.manual || old.needs_review!==obj.needs_review ||
+       old.manual!==obj.manual || old.needs_review!==obj.needs_review || old.locked_exclusion!==obj.locked_exclusion ||
        // Confirmation must repaint even if the optimistic decision already
        // matches: a missed provisional draw must never become the saved view.
        old.saved_event!==obj.saved_event)changed.add(id);}
@@ -276,7 +276,7 @@ function enqueue(action,extra={}){
 }
 function classify(id,action,extra={}){
   if(!editable() || state.mode!=='review' || !selectable(objects.get(id)))return;
-  state.boundaryNotice='';
+  state.exclusionNotice='';
   const before=objects.get(id).approved;
   state.selected=id;
   const next=state.guided && state.mode==='review'?nextReviewId(id,1,id):id;
@@ -297,7 +297,7 @@ function focusSelected(){
 }
 function selectNext(direction=1){
   if(!ready || args.review_enabled===false || barrier() || state.mode!=='review')return;
-  state.boundaryNotice='';
+  state.exclusionNotice='';
   if(state.guided){
     state.selected=nextReviewId(state.selected,direction);state.reviewInitialized=true;
     focusSelected();updateMetadata();syncSelection();canvas.focus({preventScroll:true});return;
@@ -309,7 +309,7 @@ function selectNext(direction=1){
   state.selected=ids[index<0?(direction>0?0:ids.length-1):(index+direction+ids.length)%ids.length];
   focusSelected();updateMetadata();syncSelection();canvas.focus({preventScroll:true});
 }
-function setMode(mode){if(!editable())return;const oldMode=state.mode;state.mode=mode;state.boundaryNotice='';state.resolving=false;
+function setMode(mode){if(!editable())return;const oldMode=state.mode;state.mode=mode;state.exclusionNotice='';state.resolving=false;
   if(mode==='reference'){state.points=[];state.referenceContext=args.reference_context;}
   if(mode==='review' && state.guided){state.selected=nextReviewId();state.reviewInitialized=true;focusSelected();}
   if(oldMode==='reference' || mode==='reference')paintRect([0,0,canvas.width,canvas.height]);
@@ -340,6 +340,10 @@ $('guided').onchange=e=>{
 $('viewMode').onchange=e=>{state.viewMode=e.target.value;
   const moved=ensureReviewTarget();paintRect([0,0,canvas.width,canvas.height]);updateMetadata();if(moved)focusSelected();syncSelection();};
 $('showIds').onchange=e=>{state.showIds=e.target.checked;paintRect([0,0,canvas.width,canvas.height]);updateMetadata();};
+$('showShort').onchange=e=>{
+  state.showShort=e.target.checked;state.exclusionNotice='';
+  paintRect([0,0,canvas.width,canvas.height]);updateMetadata();
+};
 zoom.oninput=()=>{state.zoom=zoom.value;resize();if(state.guided && state.mode==='review')focusSelected();};
 canvas.oncontextmenu=e=>{if(state?.mode==='review')e.preventDefault();};
 canvas.onpointerdown=e=>{down=editable()?{x:e.clientX,y:e.clientY,button:e.button,assetKey:committedKey}:null;};
@@ -357,11 +361,11 @@ canvas.onpointerup=e=>{
   const id=assets.labels[Math.floor(y)*assets.width+Math.floor(x)],obj=objects.get(id);
   diagnostic('click',{button,mode:state.mode,client_xy:[e.clientX,e.clientY],image_xy:[x,y],
     fiber_id:id,approved_before:obj?.approved??false});
-  if(visible(obj) && obj.boundary_excluded){
-    state.boundaryNotice=`Fiber ${id} · ${obj.boundary_reason}`;
-    status(state.boundaryNotice);return;
+  if(visible(obj) && !selectable(obj)){
+    state.exclusionNotice=`Fiber ${id} · ${obj.locked_exclusion || 'Available in free-form inspection'}`;
+    status(state.exclusionNotice);return;
   }
-  state.boundaryNotice='';
+  state.exclusionNotice='';
   if(!visible(obj)){
     state.selected=null;updateMetadata();
     syncSelection();
@@ -379,7 +383,7 @@ canvas.onpointermove=e=>{
   const x=Math.floor((e.clientX-box.left)*canvas.width/box.width);
   const y=Math.floor((e.clientY-box.top)*canvas.height/box.height);
   const obj=objects.get(assets.labels[y*assets.width+x]);
-  canvas.title=visible(obj) && obj.boundary_excluded?`Fiber ${obj.fiber_id} · ${obj.boundary_reason}`:'';
+  canvas.title=visible(obj) && obj.locked_exclusion?`Fiber ${obj.fiber_id} · ${obj.locked_exclusion}`:'';
 };
 canvas.onkeydown=e=>{
   if(!state?.shortcuts || !ready)return;
@@ -446,6 +450,7 @@ window.addEventListener('message',async event=>{
   if(!shared.states.has(client))shared.states.set(client,{queue:[],inflight:null,selected:null,layouts:new Map(),mode:'review',points:[],clickMode:'accept_reject',viewMode:'all',shortcuts:true,showIds:true,zoom:'100',scroll:[0,0],policy:data.policy_key});
   state=shared.states.get(client);
   if(state.guided===undefined)state.guided=true;
+  if(state.showShort===undefined)state.showShort=true;
   let notice=data.message||'';
   if(state.inflight && data.ack_token===state.inflight.token){
     diagnostic('save-confirmed',{action:state.inflight.action,success:data.event_ok,fiber_id:state.inflight.fiber_id});
@@ -469,7 +474,7 @@ window.addEventListener('message',async event=>{
   }
   if(state.policy!==data.policy_key){
     if(pending().length)notice=`Selection settings changed; ${pending().length} pending previews were canceled. Check confirmed decisions in the saved history.`;
-    state.queue=[];state.inflight=null;state.policy=data.policy_key;
+    state.queue=[];state.inflight=null;state.policy=data.policy_key;state.exclusionNotice='';
   }
   args=data;
   if(state.mode==='reference' && !data.reference_enabled){
@@ -515,7 +520,7 @@ window.addEventListener('message',async event=>{
     }
     for(const item of data.fiber_id_labels||[])state.layouts.set(item.fiber_id,item);
     $('clickMode').value=state.clickMode;$('viewMode').value=state.viewMode;$('shortcuts').checked=state.shortcuts;
-    $('showIds').checked=state.showIds;zoom.value=state.zoom;
+    $('showIds').checked=state.showIds;$('showShort').checked=state.showShort;zoom.value=state.zoom;
     $('guided').checked=state.guided;
     $('diagnostics').checked=!!state.diagnostics;$('click-log').textContent=JSON.stringify(state.trace||[],null,2);
     $('original-note').textContent=data.original_note||'';$('original-note').hidden=!data.original_note;
@@ -530,7 +535,7 @@ window.addEventListener('message',async event=>{
     }
     if(state.refocusAfterRender){state.refocusAfterRender=false;focusSelected();}
     if(state.repaintAfterReference){state.repaintAfterReference=false;paintRect([0,0,canvas.width,canvas.height]);points();}
-    status(pending().length?'Saving corrections… Keep this tab open until all corrections are saved.':state.boundaryNotice||notice||'All corrections saved. A/R/N and Undo/Redo work when the image has keyboard focus.');
+    status(pending().length?'Saving corrections… Keep this tab open until all corrections are saved.':state.exclusionNotice||notice||'All corrections saved. A/R/N and Undo/Redo work when the image has keyboard focus.');
     if(state.syncCursorAfterRender && !pending().length){state.syncCursorAfterRender=false;syncSelection();}
     pump();
   }catch(error){if(id!==generation)return;ready=false;controls();status(error.message+' Review is disabled; refresh before editing.');}

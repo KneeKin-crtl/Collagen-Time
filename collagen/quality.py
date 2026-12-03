@@ -1,6 +1,6 @@
 import json
 import numpy as np
-from .exclusions import boundary_rows
+from .exclusions import automatic_exclusion_rows
 
 
 def approval_block_details(row):
@@ -49,7 +49,7 @@ def counted_candidates(table):
     """The counting decision shared by summary statistics and visualization."""
     counted = table['review_status'].eq('accepted')
     if 'border_touch' in table:
-        counted &= ~boundary_rows(table)
+        counted &= ~automatic_exclusion_rows(table)
     return counted
 
 
@@ -69,7 +69,7 @@ def review_approved_candidates(table):
     if 'visible_in_overlay' in table:
         approved &= table.visible_in_overlay.fillna(False).astype(bool)
     if 'border_touch' in table:
-        approved &= ~boundary_rows(table)
+        approved &= ~automatic_exclusion_rows(table)
     return approved.astype(bool)
 
 

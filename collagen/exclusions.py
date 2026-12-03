@@ -6,6 +6,22 @@ from .preprocessing import normalize
 
 
 BOUNDARY_REASON = 'Excluded: Image Boundary Contact'
+MINIMUM_FIBER_LENGTH_NM = 200.
+LENGTH_REASON = 'Excluded: Below Minimum Fiber Length'
+
+
+def below_minimum_length(length_um, minimum_um):
+    """Compare calibrated lengths, allowing rounding at the inclusive cutoff."""
+    return (np.isfinite(length_um) & (length_um < minimum_um)
+            & ~np.isclose(length_um, minimum_um, rtol=1e-12, atol=0.))
+
+
+def automatic_exclusion_rows(table):
+    excluded = boundary_rows(table)
+    if 'length_excluded' in table:
+        excluded |= table.length_excluded.fillna(False).astype(bool)
+    return excluded
+
 
 
 def boundary_metadata(bbox, shape, margin):

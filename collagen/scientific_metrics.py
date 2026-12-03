@@ -150,7 +150,8 @@ def evaluate_instances(analysis, reference, iou_threshold=.5):
     for i,obj in enumerate(scorable):
         j=matched.get(i);fid=int(pred_ids[j]) if j is not None else None
         row=rows_by_id.loc[fid] if fid is not None else None
-        included=bool(row.get('included_in_measurement_statistics',row.review_status=='accepted')) if row is not None else False
+        available = row is not None and not row.get('length_excluded', False)
+        included = available and bool(row.get('included_in_measurement_statistics', row.review_status=='accepted'))
         decision='not_detected' if row is None else 'measurement_included' if included else 'review_required'
         confusion.loc[obj['category'],decision]+=1
         if row is not None:
@@ -163,7 +164,7 @@ def evaluate_instances(analysis, reference, iou_threshold=.5):
                              overlapping_prediction_count=int((ious[i]>0).sum())))
         if obj['category']=='valid_measurable_fiber':
             for metric in ('length_um','mean_diameter_um'):
-                a=float(row.get(metric,np.nan)) if row is not None else np.nan
+                a=float(row.get(metric,np.nan)) if available else np.nan
                 r=obj.get(metric);r=float(r) if r is not None else np.nan
                 ok=np.isfinite([a,r]).all() and a>0 and r>0
                 measurement_rows.append(dict(reference_id=obj['object_id'],fiber_id=fid,metric=metric,

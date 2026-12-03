@@ -243,3 +243,16 @@ def test_report_without_annotations_has_no_invented_scores_and_cannot_overwrite(
     profiles['candidate_conventional']['min_area']=50
     with pytest.raises(ValueError,match='share measurement'):
         evaluate_dataset(manifest,tmp_path/'other',profiles,split='unassigned',plots=False)
+
+
+def test_short_exclusions_stay_out_of_reference_measurement_distributions():
+    analysis, reference = fixture()
+    analysis.table['length_excluded'] = analysis.table.fiber_id.eq(1)
+    result = evaluate_instances(analysis, reference)
+    matched = result.measurement_rows.loc[result.measurement_rows.fiber_id.eq(1)]
+    assert len(matched) == 2
+    assert not matched.measurement_included.any() and not matched.paired.any()
+    assert matched.automated_um.isna().all() and matched.signed_error_um.isna().all()
+    for agreement in result.summary['measurement_agreement'].values():
+        assert agreement['all_valid_reference_matches']['paired_count'] == 0
+        assert agreement['operationally_included']['paired_count'] == 0
