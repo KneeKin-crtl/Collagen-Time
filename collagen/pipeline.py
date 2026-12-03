@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 import json
+from numbers import Integral
 import numpy as np
 import pandas as pd
 from .preprocessing import preprocess
@@ -8,10 +9,10 @@ from .detection import detect
 from .geometry import measure
 from .quality import classify, counted_candidates
 from .visualization import annotate
-from .exclusions import overlap_pixels, validate_regions
+from .exclusions import boundary_metadata, boundary_rows, overlap_pixels, validate_regions
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 
-COLUMNS = ["image_id", "fiber_id", "calibration_um_per_px", "area_px", "length_um", "mean_diameter_um", "diameter_sd_um", "diameter_samples", "endpoints", "border_touch", "crossing_merge", "review_status", "qc_flags", "diameter_method", "excluded_region", "exclusion_overlap_px"]
+COLUMNS = ["image_id", "fiber_id", "calibration_um_per_px", "area_px", "length_um", "mean_diameter_um", "diameter_sd_um", "diameter_samples", "endpoints", "border_touch", "boundary_excluded", "boundary_distance_px", "boundary_sides", "crossing_merge", "review_status", "qc_flags", "diameter_method", "excluded_region", "exclusion_overlap_px"]
 DISTANCE_FIELDS = ['length', 'mean_diameter', 'diameter_sd']
 PIXEL_COLUMNS = [c.replace('_um', '_px') for c in COLUMNS if c != 'calibration_um_per_px']
 
@@ -46,15 +47,33 @@ class PixelAnalysis:
 
 
 def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=20,
-                   exclusion_px=2.0, exclusion_regions=()):
+                   exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0):
     if min_area < 1:
         raise ValueError("Minimum area must be positive.")
     if not np.isfinite(exclusion_px) or exclusion_px < 0:
         raise ValueError('Endpoint exclusion must be finite and nonnegative.')
+    if (isinstance(boundary_margin_px, bool) or not isinstance(boundary_margin_px, Integral)
+            or boundary_margin_px < 0):
+        raise ValueError('Boundary exclusion margin must be a nonnegative integer in pixels.')
+    boundary_margin_px = int(boundary_margin_px)
     regions_to_exclude = validate_regions(exclusion_regions, image.shape)
     segmenter = segmenter or ThresholdSegmenter()
     gray = preprocess(image, sigma)
-    mask = np.asarray(segmenter(gray))
+    restored_boundary_pixels = 0
+    # Remember complete boundary components from before opening/closing.
+    # Opening can erase a narrow connection to the edge or split the candidate.
+    if isinstance(segmenter, ThresholdSegmenter) and (segmenter.opening_radius or segmenter.closing_radius):
+        raw = segmenter.threshold_mask(gray)
+        strip = boundary_margin_px + 1
+        raw_labels, _ = detect(raw)
+        edge_ids = np.unique(np.concatenate((raw_labels[:strip].ravel(), raw_labels[-strip:].ravel(),
+                                             raw_labels[:, :strip].ravel(), raw_labels[:, -strip:].ravel())))
+        protected = np.isin(raw_labels, edge_ids[edge_ids != 0])
+        processed = segmenter.apply_morphology(raw)
+        restored_boundary_pixels = int(np.count_nonzero(protected & ~processed))
+        mask = processed | protected
+    else:
+        mask = np.asarray(segmenter(gray))
     if mask.shape != gray.shape or mask.dtype != bool:
         raise ValueError("Segmenter must return a boolean mask at original resolution.")
     labels, regions = detect(mask)
@@ -62,9 +81,17 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
     for region in regions:
         component = region.image
         y0, x0, y1, x1 = region.bbox
-        m = measure(component, 1.0, exclusion_px)
-        border = y0 == 0 or x0 == 0 or y1 == mask.shape[0] or x1 == mask.shape[1]
-        flags, status = classify(m, border, region.area, min_area)
+        boundary = boundary_metadata(region.bbox, mask.shape, boundary_margin_px)
+        excluded = boundary['boundary_excluded']
+        if excluded:
+            # Keep the full component for the audit overlay and skip geometry.
+            m = dict(length_um=np.nan, mean_diameter_um=np.nan, diameter_sd_um=np.nan,
+                     diameter_samples=0, endpoints=[], junctions=[])
+            flags = ['border_truncated' if boundary['border_touch'] else 'within_boundary_margin']
+            status = 'review_required'
+        else:
+            m = measure(component, 1.0, exclusion_px)
+            flags, status = classify(m, False, region.area, min_area)
         overlap = overlap_pixels(component, region.bbox, regions_to_exclude) if regions_to_exclude else 0
         if overlap:
             # Preserve the entire candidate; cutting it would fabricate endpoints.
@@ -75,16 +102,21 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
                          mean_diameter_px=m['mean_diameter_um'], diameter_sd_px=m['diameter_sd_um'],
                          diameter_samples=m['diameter_samples'],
                          endpoints=json.dumps([[int(x + x0), int(y + y0)] for y, x in m['endpoints']]),
-                         border_touch=border, crossing_merge=bool(m['junctions']), review_status=status,
-                         qc_flags=';'.join(flags), diameter_method='2x_distance_transform_approximation',
-                         excluded_region=bool(overlap), exclusion_overlap_px=overlap))
-        objects.append((region.label, m['skeleton'], region.centroid, status == 'accepted', (y0, x0)))
+                         crossing_merge=bool(m['junctions']), review_status=status,
+                         qc_flags=';'.join(flags), diameter_method='' if excluded else '2x_distance_transform_approximation',
+                         excluded_region=bool(overlap), exclusion_overlap_px=overlap, **boundary))
+        objects.append((region.label, component if excluded else m['skeleton'],
+                        region.centroid, status == 'accepted', (y0, x0)))
+        if excluded:
+            continue
         # Retain existing geometry for display; never recover centerlines from
         # a rendered image, where text could obscure or resemble skeleton pixels.
         centerlines[int(region.label)] = np.argwhere(m['skeleton']).astype(np.int32) + np.asarray((y0,x0),np.int32)
         diameter_points[int(region.label)] = m["diameter_points"] + (y0, x0)
     parameters = {
         'segmentation': segmentation_parameters(segmenter),
+        'boundary_margin_px': boundary_margin_px,
+        'restored_boundary_pixels': restored_boundary_pixels,
         'sigma_px': float(sigma), 'min_area_px': int(min_area), 'endpoint_exclusion_px': float(exclusion_px),
         'exclusion_regions_xyxy': [list(r) for r in regions_to_exclude],
         'exclusion_policy': 'intersecting candidates retained and flagged; excluded from accepted statistics',
@@ -105,6 +137,7 @@ def calibrate_analysis(pixels, calibration, render=True):
     accepted = table[counted_candidates(table)]
     summary = {'candidate_count': len(table), 'accepted_isolated_count': len(accepted),
                'review_required_count': len(table) - len(accepted),
+               'boundary_excluded_count': int(boundary_rows(table).sum()),
                'excluded_region_count': int(table.excluded_region.sum()),
                'accepted_mean_length_um': float(accepted.length_um.mean()),
                'accepted_mean_diameter_um': float(accepted.mean_diameter_um.mean())}
@@ -123,14 +156,14 @@ def ensure_annotation(result):
     if result.annotated is None:
         from .visualization import centerline_annotation
         image = centerline_annotation(result.original, result.table, result.centerlines,
-                                      result.parameters.get('exclusion_regions_xyxy', ()))
+                                      result.parameters.get('exclusion_regions_xyxy', ()), result.labels)
         result.annotated = composite_id_layer(image, fiber_id_layer(result.labels, result.id_labels))
     return result.annotated
 
 
 def analyze(image, calibration, image_id="image", segmenter=None, sigma=0.0, min_area=20,
-            exclusion_px=2.0, exclusion_regions=()):
+            exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0):
     if calibration is None or not np.isfinite(calibration) or calibration <= 0:
         raise ValueError('Enter a verified, finite, positive calibration in µm/pixel.')
     return calibrate_analysis(analyze_pixels(image, image_id, segmenter, sigma, min_area,
-                                           exclusion_px, exclusion_regions), calibration)
+                                           exclusion_px, exclusion_regions, boundary_margin_px), calibration)

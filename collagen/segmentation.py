@@ -22,6 +22,9 @@ class ThresholdSegmenter:
     high_threshold: float = 0.5
 
     def __call__(self, image):
+        return self.apply_morphology(self.threshold_mask(image))
+
+    def threshold_mask(self, image):
         if self.method not in {"otsu", "manual", "local", "hysteresis"}:
             raise ValueError("Unknown threshold method.")
         if not 0 <= self.threshold <= 1:
@@ -52,6 +55,9 @@ class ThresholdSegmenter:
             threshold = (filters.threshold_otsu(working) if self.method == "otsu" else
                          filters.threshold_local(working, self.block_size) if self.method == "local" else self.threshold)
             mask = working > threshold if self.bright else working < threshold
+        return mask
+
+    def apply_morphology(self, mask):
         if self.opening_radius:
             mask = morphology.binary_opening(mask, morphology.disk(self.opening_radius))
         if self.closing_radius:

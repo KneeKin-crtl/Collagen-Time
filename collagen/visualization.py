@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 from .preprocessing import normalize
+from .exclusions import boundary_rows
 from .quality import counted_candidates, review_approved_candidates
 
 COUNTED_COLOR = (0, 255, 0)
@@ -67,6 +68,8 @@ def count_overlay(image, labels, table, opacity=.6):
         selected = states == state
         canvas[selected] = np.rint((1 - opacity) * canvas[selected]
                                   + opacity * np.asarray(color)).astype(np.uint8)
+    if 'border_touch' in table:
+        canvas[np.isin(labels, table.loc[boundary_rows(table), 'fiber_id'])] = EXCLUDED_COLOR
     return canvas
 
 
@@ -91,10 +94,12 @@ def annotate(image, objects, exclusion_regions=()):
     return canvas
 
 
-def centerline_annotation(image, table, centerlines, exclusion_regions=()):
+def centerline_annotation(image, table, centerlines, exclusion_regions=(), labels=None):
     """Render retained coordinates without redoing skeletons or diameter sampling."""
     gray = (normalize(image) * 255).astype(np.uint8)
     canvas = np.repeat(gray[..., None], 3, axis=2)
+    if labels is not None and 'border_touch' in table:
+        canvas[np.isin(labels, table.loc[boundary_rows(table), 'fiber_id'])] = EXCLUDED_COLOR
     for row in table.itertuples():
         yx = np.asarray(centerlines.get(row.fiber_id, ()), np.int32)
         if yx.size:

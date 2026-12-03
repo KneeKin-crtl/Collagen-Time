@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from scipy.ndimage import find_objects
 
-from .exclusions import overlap_pixels
+from .exclusions import BOUNDARY_REASON, boundary_metadata, boundary_rows, overlap_pixels
 from .feedback import fingerprint, image_identity, pack_mask, unpack_mask
 from .geometry import measure
 from .learning import object_features, predict
@@ -77,6 +77,15 @@ class ReviewSession:
         self._mask_signature, self._label_cache = None, {}
         self.image_key = image_identity(baseline.original)
         parameters = {k: baseline.parameters[k] for k in PIXEL_SETTINGS}
+        margin = baseline.parameters.get('boundary_margin_px', 0)
+        if margin:
+            parameters['boundary_margin_px'] = margin
+        if baseline.parameters.get('restored_boundary_pixels'):
+            # The preserved boundary mask may change component IDs. Never reuse
+            # decisions keyed to the previous morphology-only segmentation.
+            parameters['preserve_boundary_components'] = True
+        boundary_ids = baseline.table.loc[boundary_rows(baseline.table), 'fiber_id']
+        self.boundary_mask = np.isin(baseline.labels, boundary_ids)
         self.analysis_key = fingerprint(self.image_key, parameters)
         if not store.has_analysis(self.analysis_key):
             self.register(parameters, source_sha)
@@ -143,18 +152,37 @@ class ReviewSession:
         decisions = (predict(self.model['payload'], [o['features'] for o in self.objects])
                      if self.model and self.objects else None)
         rows = []
+        margin = b.parameters.get('boundary_margin_px', 0)
         for index, obj in enumerate(self.objects):
             row = dict(obj['measurement'])
+            row.update(boundary_metadata(obj['bbox'], b.original.shape, margin))
+            boundary = row['boundary_excluded']
+            if obj['kind'] == 'manual' and not boundary:
+                y0, x0, y1, x1 = obj['bbox']
+                boundary = bool(np.any(self.boundary_mask[y0:y1, x0:x1] & unpack_mask(obj['mask'], obj['bbox'])))
+            if boundary:
+                flags = list(filter(None, row.get('qc_flags', '').split(';')))
+                flag = ('border_truncated' if row['border_touch'] else
+                        'within_boundary_margin' if row['boundary_sides'] else 'overlaps_boundary_exclusion')
+                if flag not in flags:
+                    flags.append(flag)
+                row.update(boundary_excluded=True, length_px=None, mean_diameter_px=None,
+                           diameter_sd_px=None, diameter_samples=0, endpoints='[]', diameter_method='',
+                           review_status='review_required', qc_flags=';'.join(flags))
             baseline_class = 'accepted' if row['review_status'] == 'accepted' else 'rejected'
             automatic = ('accepted' if decisions[index] else 'rejected') if decisions is not None else baseline_class
-            decision = obj['manual_classification'] or automatic
+            manual = obj['manual_classification']
+            source = 'manual' if manual else 'model' if self.model else 'baseline'
+            if boundary:
+                manual, automatic, source = None, 'rejected', 'boundary_exclusion'
+            decision = manual or automatic
             row.update(image_id=self.image_name, fiber_id=obj['fiber_id'],
                        review_status='accepted' if decision == 'accepted' else 'review_required',
                        classification=decision, baseline_classification=baseline_class,
                        original_classification=obj['original_classification'],
                        original_model_version=obj['original_model_id'], automatic_classification=automatic,
-                       manual_classification=obj['manual_classification'],
-                       decision_source='manual' if obj['manual_classification'] else 'model' if self.model else 'baseline',
+                       manual_classification=manual,
+                       decision_source=source,
                        model_version=self.model['model_id'] if self.model else 'baseline',
                        object_key=obj['object_key'], object_source=obj['kind'], analysis_key=self.analysis_key,
                        bbox_xyxy=json.dumps([obj['bbox'][1],obj['bbox'][0],obj['bbox'][3],obj['bbox'][2]]),
@@ -167,17 +195,19 @@ class ReviewSession:
             rows.append(row)
         by_id = {r['fiber_id']: r for r in rows}
         manuals = [o for o in self.objects if o['kind'] == 'manual']
+        visible_manuals = [o for o in manuals if not by_id[o['fiber_id']]['boundary_excluded']]
         for obj in self.objects:
             # An outline replaces only its own pixels in the review layer. The
             # intersected original is retained for audit and cannot double count.
-            if any(other['fiber_id'] > obj['fiber_id'] and masks_overlap(obj, other) for other in manuals):
+            if not by_id[obj['fiber_id']]['boundary_excluded'] and any(
+                    other['fiber_id'] > obj['fiber_id'] and masks_overlap(obj, other) for other in visible_manuals):
                 row = by_id[obj['fiber_id']]
                 row.update(classification='rejected', review_status='review_required', decision_source='manual_outline')
                 row['qc_flags'] = ';'.join(filter(None, [row['qc_flags'], 'superseded_by_manual_outline']))
-        signature = tuple((o['fiber_id'], o['mask_key']) for o in manuals)
+        signature = tuple((o['fiber_id'], o['mask_key']) for o in visible_manuals)
         if signature != self._mask_signature:
-            self._labels = b.labels.copy() if manuals else b.labels
-            for obj in manuals:
+            self._labels = b.labels.copy() if visible_manuals else b.labels
+            for obj in visible_manuals:
                 y0,x0,y1,x1 = obj['bbox']
                 self._labels[y0:y1,x0:x1][unpack_mask(obj['mask'], obj['bbox'])] = obj['fiber_id']
             self._mask_signature, self._label_cache = signature, {}
@@ -204,6 +234,7 @@ class ReviewSession:
                        accepted_isolated_count=len(measured), accepted_measurement_count=len(measured),
                        accepted_pending_measurement_count=int(accepted.sum())-len(measured),
                        review_required_count=int((~accepted).sum()),
+                       boundary_excluded_count=int(boundary_rows(table).sum()),
                        excluded_region_count=int(table.excluded_region.sum()),
                        manual_reviewed_count=int(table.manual_classification.notna().sum()),
                        manual_added_count=len(manuals),
@@ -212,14 +243,13 @@ class ReviewSession:
                        accepted_mean_diameter_um=float(measured.mean_diameter_um.mean()))
         if self.filters is not None:
             summary['accepted_isolated_count'] = int((~measured.border_touch.astype(bool)).sum())
-            summary['partial_length_included_count'] = int(measured.border_touch.astype(bool).sum())
             summary['manual_accepted_but_ineligible_count'] = int((table.manual_classification.eq('accepted')
                 & ~table.included_in_measurement_statistics.astype(bool)).sum())
             summary['selection_categories'] = {name: int(table.selection_category.eq(name).sum())
                                                for name in ('accepted','rejected','out_of_range','too_small','ambiguous','noise')}
         if self.render:
             id_labels = fiber_id_layout(labels, table)
-            annotation = composite_id_layer(self.annotate(table, manuals), fiber_id_layer(labels, id_labels))
+            annotation = composite_id_layer(self.annotate(table, visible_manuals), fiber_id_layer(labels, id_labels))
         else:
             selected = set(measured.fiber_id)
             missing = selected - self._label_cache.keys()
@@ -243,7 +273,7 @@ class ReviewSession:
         manual_masks = [(o['fiber_id'], o['bbox'], unpack_mask(o['mask'], o['bbox'])) for o in manuals]
         centerlines = dict(getattr(b, 'centerlines', {}))
         diameter_points = dict(getattr(b, 'diameter_points', {}))
-        for obj in manuals:
+        for obj in visible_manuals:
             if '_diameter_points_xy' in obj['measurement']:
                 diameter_points[obj['fiber_id']] = np.asarray(
                     obj['measurement']['_diameter_points_xy'], np.int32).reshape(-1, 2)[:, ::-1]
@@ -279,6 +309,7 @@ class ReviewSession:
             # optional retained centerline coordinates.
             skeleton = np.any(b.annotated != b.annotated[...,:1], axis=2) & (b.labels > 0)
             canvas[skeleton] = colors[b.labels[skeleton]]
+        canvas[np.isin(b.labels, table.loc[boundary_rows(table), 'fiber_id'])] = EXCLUDED_COLOR
         for obj in manuals:
             xy = np.asarray(obj['measurement']['_centerline_xy'], int)
             if xy.size:
@@ -291,14 +322,17 @@ class ReviewSession:
         selected = next((o for o in self.objects if o['fiber_id'] == fiber_id), None)
         if not selected:
             raise ValueError('Select an active object.')
+        row = self.result.table.loc[self.result.table.fiber_id.eq(fiber_id)].iloc[0]
+        if row.boundary_excluded:
+            raise ValueError(BOUNDARY_REASON)
         if label == 'accepted':
             accepted = set(self.result.table.loc[self.result.table.classification.eq('accepted'), 'fiber_id'])
-            conflicts = [o['fiber_id'] for o in self.objects if o is not selected
+            excluded = set(self.result.table.loc[boundary_rows(self.result.table), 'fiber_id'])
+            conflicts = [o['fiber_id'] for o in self.objects if o is not selected and o['fiber_id'] not in excluded
                          and (o['fiber_id'] in accepted or (o['kind'] == 'manual' and o['fiber_id'] > fiber_id))
                          and masks_overlap(selected, o)]
             if conflicts:
                 raise ValueError(f'This overlaps objects {conflicts}. Reject an overlapping accepted object, or undo its newer outline, before accepting this object.')
-        row = self.result.table.loc[self.result.table.fiber_id.eq(fiber_id)].iloc[0]
         selection_context = (dict(filters=self.filters.parameters(), calibration_um_per_px=self.baseline.parameters['calibration_um_per_px'],
                                   automatic_category=row.automatic_category, selection_category=row.selection_category,
                                   exclusion_reason=row.exclusion_reason) if self.filters is not None else None)
@@ -308,16 +342,19 @@ class ReviewSession:
 
     def add_outline(self, points, role, token=None):
         mask, bbox = polygon_mask(points, self.baseline.original.shape)
+        y0, x0, y1, x1 = bbox
+        b = self.baseline
+        boundary = boundary_metadata(bbox, b.original.shape, b.parameters.get('boundary_margin_px', 0))
+        if (boundary['boundary_excluded']
+                or np.any(mask & self.boundary_mask[y0:y1, x0:x1])):
+            raise ValueError(BOUNDARY_REASON)
         selected = dict(bbox=bbox, mask=pack_mask(mask))
         accepted = set(self.result.table.loc[self.result.table.classification.eq('accepted'), 'fiber_id'])
         conflicts = [o['fiber_id'] for o in self.objects if o['fiber_id'] in accepted and masks_overlap(selected, o)]
         if conflicts:
             raise ValueError(f'The outline overlaps accepted objects {conflicts}. Reject them explicitly first; other objects are never changed silently.')
-        y0,x0,y1,x1 = bbox
-        b = self.baseline
         m = measure(mask, 1., b.parameters['endpoint_exclusion_px'])
-        border = y0 == 0 or x0 == 0 or y1 == b.mask.shape[0] or x1 == b.mask.shape[1]
-        flags, status = classify(m, border, int(mask.sum()), b.parameters['min_area_px'])
+        flags, status = classify(m, False, int(mask.sum()), b.parameters['min_area_px'])
         overlap = overlap_pixels(mask, bbox, b.parameters['exclusion_regions_xyxy'])
         if overlap:
             flags.append('excluded_region')
@@ -327,7 +364,7 @@ class ReviewSession:
                    mean_diameter_px=m['mean_diameter_um'], diameter_sd_px=m['diameter_sd_um'],
                    diameter_samples=m['diameter_samples'],
                    endpoints=json.dumps([[int(x+x0),int(y+y0)] for y,x in m['endpoints']]),
-                   border_touch=border, crossing_merge=bool(m['junctions']), review_status=status,
+                   border_touch=False, crossing_merge=bool(m['junctions']), review_status=status,
                    qc_flags=';'.join(flags), diameter_method='2x_distance_transform_approximation',
                    excluded_region=bool(overlap), exclusion_overlap_px=overlap,
                    centroid_x=float(xx.mean()+x0), centroid_y=float(yy.mean()+y0),

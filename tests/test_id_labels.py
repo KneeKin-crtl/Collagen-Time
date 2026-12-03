@@ -21,7 +21,7 @@ def review_fixture(tmp_path):
     image=np.full((160,260),80,np.uint8)
     image[30:39,30:140]=200
     image[70:79,30:140]=200
-    image[110:119,:140]=200  # Partial border object: green after override, never labeled.
+    image[110:119,:140]=200  # Boundary object: always excluded and never labeled.
     baseline=analyze(image,.25,'original.tiff')
     store=FeedbackStore(tmp_path/'review')
     return ReviewSession(baseline,store,'original.tiff')
@@ -74,8 +74,9 @@ def test_labels_avoid_overlap_and_foreground_when_space_is_available():
 def test_only_measured_accepted_rows_get_labels_including_manual_overrides(tmp_path):
     r=review_fixture(tmp_path)
     assert [i['fiber_id'] for i in r.result.id_labels]==[1,2]
-    r.correct(3,'accepted','training');r.refresh()
-    assert r.result.summary['accepted_count']==3
+    with pytest.raises(ValueError, match='Excluded: Image Boundary Contact'):
+        r.correct(3,'accepted','training')
+    assert r.result.summary['accepted_count']==2
     assert r.result.summary['accepted_measurement_count']==2
     assert [i['fiber_id'] for i in r.result.id_labels]==[1,2]
     r.correct(1,'rejected','training');r.refresh()

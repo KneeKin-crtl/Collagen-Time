@@ -29,8 +29,8 @@ function controls(){
   for(const id of ['toggle','outline','reference','clear','accept','reject'])$(id).disabled=disabled || barrier();
   $('reference').disabled=disabled || barrier() || !args?.reference_enabled;
   $('reference').title=args?.reference_enabled?'Draw an independent human reference boundary without changing the analysis.':'Configure the scientific reference form below the results first.';
-  for(const id of ['accept','reject'])$(id).disabled=disabled || barrier() || state?.mode!=='review' || !visible(objects.get(state?.selected));
-  const target=visible(objects.get(state?.selected))?'fiber '+state.selected:'selected';
+  for(const id of ['accept','reject'])$(id).disabled=disabled || barrier() || state?.mode!=='review' || !selectable(objects.get(state?.selected));
+  const target=selectable(objects.get(state?.selected))?'fiber '+state.selected:'selected';
   $('accept').textContent=`Accept ${target} (A)`;$('reject').textContent=`Reject ${target} (R)`;
   const selected=objects.get(state?.selected);
   $('resolve').hidden=!(visible(selected) && selected.manual==='accepted' && !selected.accepted && selected.can_outline);
@@ -55,8 +55,9 @@ function controls(){
 }
 function visible(obj){return obj && (state.viewMode==='all' ||
   (state.viewMode==='hide_auto' ? obj.accepted || obj.manual!==null : obj.needs_review));}
+function selectable(obj){return visible(obj) && !obj.boundary_excluded;}
 function nextReviewId(after=null,direction=1,exclude=null){
-  const ids=Array.from(objects.values()).filter(o=>visible(o) && o.manual===null && o.fiber_id!==exclude)
+  const ids=Array.from(objects.values()).filter(o=>selectable(o) && o.manual===null && o.fiber_id!==exclude)
     .map(o=>o.fiber_id).sort((a,b)=>a-b);
   if(!ids.length)return null;
   if(after===null)return direction>0?ids[0]:ids[ids.length-1];
@@ -64,14 +65,14 @@ function nextReviewId(after=null,direction=1,exclude=null){
 }
 function ensureReviewTarget(){
   if(!state.guided || state.mode!=='review' || args.review_enabled===false)return false;
-  if(state.reviewInitialized && (state.selected===null || visible(objects.get(state.selected))))return false;
+  if(state.reviewInitialized && (state.selected===null || selectable(objects.get(state.selected))))return false;
   state.selected=nextReviewId();state.reviewInitialized=true;return true;
 }
 function applySelectionRequest(data){
   const request=data.selection_request;
   if(!request?.token || request.token===state.selectionToken)return false;
   state.selectionToken=request.token;
-  state.selected=visible(objects.get(request.fiber_id))?request.fiber_id:null;
+  state.selected=selectable(objects.get(request.fiber_id))?request.fiber_id:null;
   state.reviewInitialized=true;return true;
 }
 function syncSelection(){
@@ -107,7 +108,7 @@ function updateMetadata(){
   const reviewed=(args.review_progress?.reviewed||0)+rows.filter(o=>o.manual!==null && confirmed.get(o.fiber_id)?.manual===null).length;
   const count=rows.filter(o=>o.accepted && o.measurable).length;
   const saved=pending().length===0;
-  $('review-progress').textContent=`Reviewed ${reviewed} / ${args.review_progress?.total||rows.length} detections (${rows.filter(visible).length} shown) · Selected measurable fibers: ${count} · ${saved?'All corrections saved':`${pending().length} saving — colors/counts are provisional`}`;
+  $('review-progress').textContent=`Reviewed ${reviewed} / ${args.review_progress?.total??rows.length} reviewable detections (${rows.filter(visible).length} shown) · Selected measurable fibers: ${count} · ${saved?'All corrections saved':`${pending().length} saving — colors/counts are provisional`}`;
   canvas.dataset.reviewedCount=String(reviewed);
   canvas.dataset.approvedFiberIds=JSON.stringify(rows.filter(o=>o.approved).map(o=>o.fiber_id).sort((a,b)=>a-b));
   const selected=objects.get(state.selected);
@@ -118,7 +119,7 @@ function updateMetadata(){
     nextReviewId()===null?'No unreviewed fibers remain in the current view.':'Press Next unreviewed to resume guided review.' :
     'Select a colored object. A: accept · R: reject · N: next unreviewed · Ctrl+Z / Ctrl+Y: undo / redo.';
   $('selected').textContent=selected?`Fiber ${selected.fiber_id}: ${decision}${reason?' · '+reason:''}`:guidance;
-  const showMeasurement=ready && state.mode==='review' && visible(selected);
+  const showMeasurement=ready && state.mode==='review' && selectable(selected);
   const format=value=>value===null?'unavailable':Number(value.toPrecision(5))+' µm';
   const sampleNote=selected && selected.diameter_samples && !assets.diameterPoints[selected.fiber_id]?
     ' · Sample positions unavailable for this saved outline':'';
@@ -140,8 +141,9 @@ function paintRect(rect){
     const obj=objects.get(id);if(!visible(obj))continue;
     const p=(row*width+col)*4;
     const color=obj.approved?APPROVED_RGB:REJECTED_RGB;
+    const opacity=obj.boundary_excluded?1:OVERLAY_OPACITY;
     for(let channel=0;channel<3;channel++)
-      pixels[p+channel]=Math.round((1-OVERLAY_OPACITY)*pixels[p+channel]+OVERLAY_OPACITY*color[channel]);
+      pixels[p+channel]=Math.round((1-opacity)*pixels[p+channel]+opacity*color[channel]);
   }
   ctx.putImageData(data,x,y);
   if(state.showIds && state.mode!=='reference'){
@@ -198,7 +200,7 @@ function points(){
   if(!assets)return;
   previewCtx.clearRect(0,0,preview.width,preview.height);
   const scale=fit*Number(zoom.value)/100;
-  const active=ready && args.review_enabled!==false && state.mode==='review' && visible(objects.get(state.selected));
+  const active=ready && args.review_enabled!==false && state.mode==='review' && selectable(objects.get(state.selected));
   canvas.dataset.guidedReview=String(state.guided);
   canvas.dataset.activeFiberId=active && state.guided?String(state.selected):'';
   preview.dataset.activeFiberId=canvas.dataset.activeFiberId;
@@ -273,7 +275,8 @@ function enqueue(action,extra={}){
   return true;
 }
 function classify(id,action,extra={}){
-  if(!editable() || state.mode!=='review' || !visible(objects.get(id)))return;
+  if(!editable() || state.mode!=='review' || !selectable(objects.get(id)))return;
+  state.boundaryNotice='';
   const before=objects.get(id).approved;
   state.selected=id;
   const next=state.guided && state.mode==='review'?nextReviewId(id,1,id):id;
@@ -294,18 +297,19 @@ function focusSelected(){
 }
 function selectNext(direction=1){
   if(!ready || args.review_enabled===false || barrier() || state.mode!=='review')return;
+  state.boundaryNotice='';
   if(state.guided){
     state.selected=nextReviewId(state.selected,direction);state.reviewInitialized=true;
     focusSelected();updateMetadata();syncSelection();canvas.focus({preventScroll:true});return;
   }
-  const candidates=Array.from(objects.values()).filter(o=>visible(o) && o.manual===null).map(o=>o.fiber_id).sort((a,b)=>a-b);
-  const ids=candidates.length?candidates:Array.from(objects.values()).filter(visible).map(o=>o.fiber_id).sort((a,b)=>a-b);
+  const candidates=Array.from(objects.values()).filter(o=>selectable(o) && o.manual===null).map(o=>o.fiber_id).sort((a,b)=>a-b);
+  const ids=candidates.length?candidates:Array.from(objects.values()).filter(selectable).map(o=>o.fiber_id).sort((a,b)=>a-b);
   if(!ids.length){status('No objects in the current view.');return;}
   const index=ids.indexOf(state.selected);
   state.selected=ids[index<0?(direction>0?0:ids.length-1):(index+direction+ids.length)%ids.length];
   focusSelected();updateMetadata();syncSelection();canvas.focus({preventScroll:true});
 }
-function setMode(mode){if(!editable())return;const oldMode=state.mode;state.mode=mode;state.resolving=false;
+function setMode(mode){if(!editable())return;const oldMode=state.mode;state.mode=mode;state.boundaryNotice='';state.resolving=false;
   if(mode==='reference'){state.points=[];state.referenceContext=args.reference_context;}
   if(mode==='review' && state.guided){state.selected=nextReviewId();state.reviewInitialized=true;focusSelected();}
   if(oldMode==='reference' || mode==='reference')paintRect([0,0,canvas.width,canvas.height]);
@@ -353,6 +357,11 @@ canvas.onpointerup=e=>{
   const id=assets.labels[Math.floor(y)*assets.width+Math.floor(x)],obj=objects.get(id);
   diagnostic('click',{button,mode:state.mode,client_xy:[e.clientX,e.clientY],image_xy:[x,y],
     fiber_id:id,approved_before:obj?.approved??false});
+  if(visible(obj) && obj.boundary_excluded){
+    state.boundaryNotice=`Fiber ${id} · ${obj.boundary_reason}`;
+    status(state.boundaryNotice);return;
+  }
+  state.boundaryNotice='';
   if(!visible(obj)){
     state.selected=null;updateMetadata();
     syncSelection();
@@ -363,6 +372,14 @@ canvas.onpointerup=e=>{
   }
   const action=button===2?'reject':state.clickMode==='toggle' && obj.approved?'reject':'accept';
   if(button===0 || button===2)classify(id,action,{x,y});
+};
+canvas.onpointermove=e=>{
+  if(!ready || state.mode!=='review'){canvas.title='';return;}
+  const box=canvas.getBoundingClientRect();
+  const x=Math.floor((e.clientX-box.left)*canvas.width/box.width);
+  const y=Math.floor((e.clientY-box.top)*canvas.height/box.height);
+  const obj=objects.get(assets.labels[y*assets.width+x]);
+  canvas.title=visible(obj) && obj.boundary_excluded?`Fiber ${obj.fiber_id} · ${obj.boundary_reason}`:'';
 };
 canvas.onkeydown=e=>{
   if(!state?.shortcuts || !ready)return;
@@ -513,7 +530,7 @@ window.addEventListener('message',async event=>{
     }
     if(state.refocusAfterRender){state.refocusAfterRender=false;focusSelected();}
     if(state.repaintAfterReference){state.repaintAfterReference=false;paintRect([0,0,canvas.width,canvas.height]);points();}
-    status(pending().length?'Saving corrections… Keep this tab open until all corrections are saved.':notice||'All corrections saved. A/R/N and Undo/Redo work when the image has keyboard focus.');
+    status(pending().length?'Saving corrections… Keep this tab open until all corrections are saved.':state.boundaryNotice||notice||'All corrections saved. A/R/N and Undo/Redo work when the image has keyboard focus.');
     if(state.syncCursorAfterRender && !pending().length){state.syncCursorAfterRender=false;syncSelection();}
     pump();
   }catch(error){if(id!==generation)return;ready=false;controls();status(error.message+' Review is disabled; refresh before editing.');}

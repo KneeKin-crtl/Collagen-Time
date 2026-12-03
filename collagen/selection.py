@@ -5,6 +5,8 @@ import json
 import numpy as np
 import pandas as pd
 
+from .exclusions import BOUNDARY_REASON, boundary_rows
+
 
 CATEGORIES = ('accepted', 'rejected', 'out_of_range', 'too_small', 'ambiguous', 'noise')
 
@@ -17,7 +19,7 @@ class SelectionFilters:
     min_length_um: float = 0.
     min_area_um2: float = 0.
     min_width_px: float = 3.
-    exclude_border: bool = True
+    exclude_border: bool = True  # Kept for loading older selection settings.
     crossing_policy: str = 'review'
 
     def __post_init__(self):
@@ -52,12 +54,15 @@ def apply_selection(table, filters):
     if not isinstance(filters, SelectionFilters):
         raise ValueError('Use validated SelectionFilters.')
     result = table.copy(deep=True)
+    excluded = boundary_rows(result)
+    result.loc[excluded, ['length_um', 'mean_diameter_um', 'diameter_sd_um']] = np.nan
     payload = json.dumps(filters.parameters(), sort_keys=True, allow_nan=False)
     extra = []
     for row in result.to_dict('records'):
         calibration = row['calibration_um_per_px']
         if not np.isfinite(calibration) or calibration <= 0:
             raise ValueError('Selection requires a verified positive µm/pixel calibration.')
+        boundary = row.get('boundary_excluded', False) or row.get('border_touch', False)
         length, diameter = row['length_um'], row['mean_diameter_um']
         area = row['area_px'] * calibration**2
         width = diameter / calibration
@@ -71,8 +76,8 @@ def apply_selection(table, filters):
             hard.append('superseded_by_manual_outline')
         if row.get('crossing_merge', False) or not finite or 'non_simple_centerline' in flags:
             hard.append('ambiguous_or_unavailable_geometry')
-        if row.get('border_touch', False) and filters.exclude_border:
-            hard.append('border_truncated')
+        if boundary:
+            hard.append(BOUNDARY_REASON)
         if hard:
             category, reasons = 'ambiguous', hard.copy()
             if (np.isfinite(length) and length > 0 and not np.isfinite(diameter)
@@ -100,8 +105,7 @@ def apply_selection(table, filters):
             elif row.get('automatic_classification') == 'rejected':
                 if row.get('decision_source') == 'model' or row.get('model_version', 'baseline') != 'baseline':
                     category, reasons = 'noise', ['classifier_non_fiber_suggestion_unvalidated']
-                elif not (row.get('border_touch', False) and not filters.exclude_border
-                          and set(flags) <= {'border_truncated'}):
+                else:
                     category, reasons = 'ambiguous', ['baseline_review_required']
                     hard.extend(reasons)
         automatic_category, automatic_reasons = category, reasons.copy()
@@ -113,10 +117,11 @@ def apply_selection(table, filters):
             category, reasons = 'accepted', []
             if automatic_category != 'accepted':
                 override = 'manual_override_' + automatic_category
+        if boundary:
+            category = automatic_category = 'rejected'
+            reasons = automatic_reasons = [BOUNDARY_REASON]
         accepted = category == 'accepted'
         quality = list(dict.fromkeys(flags + automatic_reasons + ([override] if override else [])))
-        if row.get('border_touch', False) and not filters.exclude_border:
-            quality.append('partial_length_border_included_by_policy')
         requires_review = category == 'ambiguous' and not (
             row.get('crossing_merge', False) and filters.crossing_policy == 'exclude')
         if manual == 'accepted' and not accepted:
@@ -127,7 +132,7 @@ def apply_selection(table, filters):
                           selection_override=override, area_um2=float(area), mean_width_px=float(width),
                           mean_diameter_nm=float(diameter * 1000),
                           diameter_sd_nm=float(row['diameter_sd_um'] * 1000),
-                          filter_thresholds=payload, requires_manual_review=requires_review,
+                          filter_thresholds=payload, requires_manual_review=requires_review and not boundary,
                           classification='accepted' if accepted else 'rejected',
                           review_status='accepted' if accepted else 'review_required',
                           included_in_measurement_statistics=accepted,

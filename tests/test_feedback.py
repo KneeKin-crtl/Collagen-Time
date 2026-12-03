@@ -146,11 +146,14 @@ def test_accept_ambiguous_and_border_objects_keeps_measurements_honest(tmp_path)
     image[10:60,55:62]=255
     image[75:84,:100]=255
     r=session(tmp_path,image)
-    for fiber_id in (1,2):
-        r.correct(fiber_id,'accepted','training'); r.refresh()
-    assert r.result.summary['accepted_count'] == 2
+    r.correct(1,'accepted','training'); r.refresh()
+    for action in ('accepted', 'rejected'):
+        with pytest.raises(ValueError, match='Excluded: Image Boundary Contact'):
+            r.correct(2, action, 'training')
+    assert r.result.summary['accepted_count'] == 1
+    assert r.result.summary['boundary_excluded_count'] == 1
     assert r.result.summary['accepted_measurement_count'] == 0
-    assert r.result.summary['accepted_pending_measurement_count'] == 2
+    assert r.result.summary['accepted_pending_measurement_count'] == 1
     assert np.isnan(r.result.summary['accepted_mean_length_um'])
     branch=r.result.table[r.result.table.crossing_merge].iloc[0]
     assert branch.classification == 'accepted'
@@ -223,17 +226,60 @@ def test_roles_lock_and_backup_contains_masks_pixels_history(tmp_path):
         assert con.execute('SELECT length(pixels) FROM images').fetchone()[0] > 0
 
 
-def test_comparison_excludes_accepted_partial_geometry_from_error_statistics(tmp_path):
+def test_comparison_excludes_boundary_geometry_from_error_statistics(tmp_path):
     from collagen.validation import comparison_report
     image=np.zeros((80,160),np.uint8)
     image[10:19,:100]=255
     image[40:49,20:120]=255
     r=session(tmp_path,image)
-    r.correct(1,'accepted','training');r.refresh()
     manual=r.result.table[['image_id','fiber_id','length_um','mean_diameter_um']].copy()
     manual['length_um'] += 1
     report=comparison_report(r.result.table,manual)
     lengths=report.metrics.set_index('measurement').loc['length_um']
-    assert report.counts['accepted_matched_count'] == 2
-    assert lengths.paired_count == lengths.excluded_by_measurement_policy_count == 1
+    assert report.counts['accepted_matched_count'] == 1
+    assert lengths.paired_count == 1
+    assert lengths.excluded_by_measurement_policy_count == 0
     assert lengths.bias_um == -1
+
+
+def test_boundary_candidate_blocks_review_and_partial_retracing(tmp_path):
+    image = np.zeros((80, 120), np.uint8)
+    image[10:21, 2:80] = 255
+    image[45:54, 20:90] = 255
+    baseline = analyze(image, .5, boundary_margin_px=2)
+    store = FeedbackStore(tmp_path)
+    review = ReviewSession(baseline, store, 'boundary.tiff')
+
+    with pytest.raises(ValueError, match='Excluded: Image Boundary Contact'):
+        review.handle_event(dict(action='accept', context=review.context, token='blocked', x=10, y=15), 'training')
+    with pytest.raises(ValueError, match='Excluded: Image Boundary Contact'):
+        review.add_outline([[10, 10], [70, 10], [70, 20], [10, 20]], 'training')
+    with pytest.raises(ValueError, match='Excluded: Image Boundary Contact'):
+        review.add_outline([[30, 0], [60, 0], [60, 6], [30, 6]], 'training')
+    assert not store.history(review.analysis_key)
+    assert review.result.summary['review_approved_count'] == 1
+    review.correct(2, 'accepted', 'training')
+    review.refresh()
+    assert review.result.summary['manual_reviewed_count'] == 1
+    assert review.result.summary['accepted_measurement_count'] == 1
+
+
+def test_saved_boundary_approval_cannot_restore_legacy_partial_measurements(tmp_path):
+    image = np.zeros((80, 120), np.uint8)
+    image[10:19, :80] = 255
+    image[45:54, 20:90] = 255
+    baseline = analyze(image, .5)
+    old = analyze(image, .5)
+    old.table.loc[old.table.border_touch, ['length_um', 'mean_diameter_um']] = [35., 4.]
+    old.table = old.table.drop(columns=['boundary_excluded', 'boundary_distance_px', 'boundary_sides'])
+    store = FeedbackStore(tmp_path)
+    legacy = ReviewSession(old, store, 'legacy.tiff')
+    # Simulate an approval saved when the old review UI allowed this operation.
+    store.correct(legacy.analysis_key, 1, 'accepted', 'training', 'rejected', None, None, legacy.revision)
+    review = ReviewSession(baseline, store, 'legacy.tiff')
+    row = review.result.table.iloc[0]
+    assert review.analysis_key == legacy.analysis_key
+    assert store.history(review.analysis_key)
+    assert row.classification == 'rejected' and not row.review_approved
+    assert not row.included_in_measurement_statistics
+    assert np.isnan(row.length_um) and np.isnan(row.mean_diameter_um)

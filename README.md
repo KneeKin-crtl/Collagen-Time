@@ -44,7 +44,7 @@ Empty/corrupt image inputs produce validation errors rather than decoder traceba
 
 Choose bright or dark fibers, Otsu/manual/local thresholding, optional Gaussian smoothing, and optional opening/closing radii in pixels. Defaults disable morphology to avoid introducing merges. Inspect the mask for missed fibers and merged objects before interpreting measurements. Intensity normalization is global min/max and color images are converted to luminance; stain-specific color separation is not included.
 
-Each 8-connected foreground component receives a deterministic ID in that analysis. IDs are not stable across parameter changes. Components are candidates, not assumed individual fibers. Only components with one open, unbranched centerline, sufficient area, no border contact, and usable width samples count as accepted isolated fibers. Branched crossings/merges, cycles, tiny objects, and border-truncated objects remain in the table with flags. A smooth end-to-end merge can be indistinguishable from a single fiber in a binary mask: automated flags cannot detect all merges. Review accepted objects too.
+Each 8-connected foreground component receives a deterministic ID in that analysis. IDs are not stable across parameter changes. Components are candidates, not assumed individual fibers. Only components with one open, unbranched centerline, sufficient area, no border contact, and usable width samples count as accepted isolated fibers. Branched crossings, merges, cycles, and tiny objects remain in the table with flags. Boundary-truncated masks stay visible in red and appear in a separate exclusion log. A smooth end-to-end merge can be indistinguishable from a single fiber in a binary mask: automated flags cannot detect all merges. Review accepted objects too.
 
 Skeleton edges use weights 1 for horizontal/vertical movement and sqrt(2) for diagonals. Redundant diagonal shortcuts across orthogonal corners are omitted. Accepted curved length is the sum of path edges multiplied by calibration. Ambiguous topology has missing length/width, rather than a misleading sum across branches. Border candidates may have partial measurements but are excluded from accepted statistics.
 
@@ -87,7 +87,7 @@ the saved-state policy, measurement distinction and optional event trace.
 
 Under **Fiber selection and measurement eligibility**, configure optional diameter
 range (150–335 nm initially, **disabled by default**), minimum length in µm, area in
-µm², mean width in pixels, border exclusion, and crossing review/exclusion.
+µm², mean width in pixels, a boundary exclusion margin, and crossing review/exclusion.
 The three-pixel default mean-width screen is configurable and does not establish
 optical resolution. All detections, raw measurements and QC flags remain available.
 See [selection, review controls and performance](docs/fiber-selection.md) and

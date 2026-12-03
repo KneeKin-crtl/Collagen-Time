@@ -39,10 +39,10 @@ manual perpendicular edge-to-edge width; real-image validation is still required
 | Category | Meaning |
 | --- | --- |
 | Accepted | Selected measurable fiber; included in measurements |
-| Rejected | Explicit human rejection; retained and red |
+| Rejected | Human rejection or automatic image boundary exclusion |
 | Out of Range | Measurable candidate outside the enabled research diameter range |
 | Too Small to Measure | Fails a configured length, area or mean-width screen |
-| Ambiguous | Missing/uncertain geometry, a crossing/merge, an excluded region, or a border exclusion |
+| Ambiguous | Missing/uncertain geometry, a crossing/merge or an excluded region |
 | Noise | Existing classifier's non-fiber suggestion; explicitly flagged as unvalidated |
 
 The conventional baseline cannot reliably distinguish every artifact from every
@@ -57,11 +57,23 @@ is green as a review approval, but excluded from measurements with its reason. A
 a separated fiber if appropriate. Manual rejection is always retained distinctly
 from an automatic exclusion. Filtering does not create training examples.
 
-Border exclusion can be disabled explicitly. This permits finite measurements of
-the **visible partial fiber**, retains the border QC flag, and reports the number
-of partial lengths included. It never extrapolates a missing end. Crossing/merged
-objects without usable geometry remain unmeasurable in either crossing policy;
-“exclude” removes them from the review-only view, not the audit dataset.
+Set **Boundary exclusion margin (pixels)** to 0 to exclude any full-resolution
+mask with a pixel on one of the four image edges. Raising the margin excludes
+masks whose nearest pixel is that many pixels from an edge or closer. The
+threshold mask preserves edge contact before morphological opening or closing.
+An excluded mask is never skeletonized or measured, and it cannot be accepted,
+rejected, or retraced as a partial operational measurement.
+
+The viewer shows these objects in solid red and identifies them as
+**Excluded: Image Boundary Contact** on hover or click. Their count appears in
+the analysis summary. The separate `boundary_exclusions.csv` reports the fiber ID,
+closest edge distance, qualifying edges, and configured margin. The per-fiber
+CSV and measurement statistics omit these objects. Original pixels, segmentation
+and mask labels remain in the QC archive.
+
+Crossing/merged objects without usable geometry remain unmeasurable in either
+crossing policy. The “exclude” option removes them from the review-only view.
+
 
 ## Review controls and saved decisions
 
@@ -73,7 +85,7 @@ objects without usable geometry remain unmeasurable in either crossing policy;
 - Undo/Ctrl+Z and Redo/Ctrl+Y (also Ctrl+Shift+Z) preserve append-only history and
   restore the same IDs and masks. A fresh correction invalidates the redo branch.
 - **Hide automatic exclusions** and **Only requiring manual review** change only
-  visibility. Full CSV and QC exports still retain those detections.
+  visibility. QC exports retain those detections, including the separate boundary exclusion log.
 - Progress reports reviewed/total detections, detections shown and selected measurable
   fibers. Only eligible measured fibers have numeric callouts matching exported `fiber_id` values.
   Green review approval is exported separately as `review_approved` and does not
