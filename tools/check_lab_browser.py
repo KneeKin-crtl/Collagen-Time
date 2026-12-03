@@ -54,7 +54,7 @@ def interactions(browser,url,root,output,network_latency_ms=0):
         'spinbutton':['Calibration (µm/pixel)','Local threshold block size (odd)','Gaussian sigma (pixels)',
             'Opening radius (pixels)','Closing radius (pixels)','Minimum accepted area (pixels)',
             'Endpoint/junction exclusion (pixels)','Minimum fiber diameter (nm)','Maximum fiber diameter (nm)',
-            'Minimum fiber length (µm)','Minimum component area (µm²)','Minimum reliable mean width (pixels)',
+            'Minimum Fiber Length (nm)','Minimum component area (µm²)','Minimum reliable mean width (pixels)',
             'Boundary exclusion margin (pixels)'],
         'combobox':['Threshold','Crossing / merged candidates'],
         'checkbox':['Bright fibers on dark background','Enable research-interest diameter range'],

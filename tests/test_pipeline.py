@@ -31,7 +31,7 @@ def test_segmentation_and_qc_export():
     assert result.table.crossing_merge.sum() == 1
     assert 'below_min_area' in ';'.join(result.table.qc_flags)
     with zipfile.ZipFile(BytesIO(result_archive(result))) as archive:
-        assert len(archive.namelist()) == 11
+        assert len(archive.namelist()) == 12
         assert 'review_overlay.tiff' in archive.namelist()
         assert np.array_equal(tifffile.imread(BytesIO(archive.read('original.tiff'))), image)
         labels = tifffile.imread(BytesIO(archive.read('labels.tiff')))
@@ -209,3 +209,21 @@ def test_boundary_component_is_retained_when_opening_removes_contact():
 def test_boundary_margin_requires_nonnegative_integer_pixels(margin):
     with pytest.raises(ValueError, match='nonnegative integer'):
         analyze(np.zeros((20, 20), np.uint8), 1, boundary_margin_px=margin)
+
+
+def test_minimum_length_uses_weighted_trace_instead_of_endpoint_distance():
+    from collagen.geometry import measure
+    import cv2
+
+    image = np.zeros((120, 140), np.uint8)
+    for start, end in [((25, 30), (50, 60)), ((50, 60), (85, 60)), ((85, 60), (110, 29))]:
+        cv2.line(image, start, end, 200, 5)
+    trace = measure(image > 0, 1)
+    calibration = .2 / trace['length_um']
+    ends = np.array(trace['endpoints'])
+    assert np.linalg.norm(ends[1] - ends[0]) * calibration < .2
+    result = analyze(image, calibration)
+    assert result.table.length_um.iloc[0] == pytest.approx(.2)
+    assert result.summary['accepted_isolated_count'] == 1
+    assert analyze(image, calibration * .9).summary['length_excluded_count'] == 1
+    assert analyze(image, calibration * .9, min_length_nm=0).summary['accepted_isolated_count'] == 1

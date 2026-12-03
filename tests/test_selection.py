@@ -102,7 +102,8 @@ def test_short_simple_fiber_without_reliable_width_samples_stays_too_small():
     source=table(length_um=.01,mean_diameter_um=np.nan,diameter_sd_um=np.nan,
                  qc_flags='no_reliable_diameter',manual_classification='accepted')
     row=apply_selection(source,SelectionFilters()).iloc[0]
-    assert row.selection_category=='too_small' and row.exclusion_reason=='no_reliable_diameter_samples'
+    assert row.selection_category == 'too_small'
+    assert row.exclusion_reason == 'no_reliable_diameter_samples;below_min_length_um'
     assert not row.included_in_measurement_statistics and np.isnan(row.mean_diameter_um)
 
 
@@ -157,3 +158,51 @@ def test_filter_changes_and_fast_review_do_not_measure_or_change_masks(tmp_path)
             assert json.loads(exported.filter_thresholds.iloc[0])==filters.parameters()
             assert json.loads(archive.read('analysis_parameters.json'))['selection_filters']==filters.parameters()
             assert {'baseline_labels.tiff','original.tiff','count_overlay.tiff'}<=set(archive.namelist())
+
+
+@pytest.mark.parametrize('length_nm, excluded', [(199.9, True), (200., False), (200.1, False)])
+def test_default_minimum_is_inclusive_for_calibrated_lengths(length_nm, excluded):
+    source = table(length_um=length_nm / 1000, manual_classification='accepted')
+    row = apply_selection(source, SelectionFilters()).iloc[0]
+    assert bool(row.length_excluded) == excluded
+    assert bool(row.included_in_measurement_statistics) == (not excluded)
+    assert not row.requires_manual_review
+    assert row.length_um == length_nm / 1000
+
+
+@pytest.mark.parametrize('threshold', [-1, float('nan'), '200'])
+def test_invalid_length_threshold_is_rejected(threshold):
+    with pytest.raises(ValueError, match='min_length_um'):
+        SelectionFilters(min_length_um=threshold)
+
+
+def test_previously_short_fiber_is_reviewable_after_lowering_threshold(tmp_path):
+    image = np.zeros((80, 120), np.uint8)
+    image[10:15, 15:30] = 255
+    image[30:35, 15:70] = 255
+    image[55:60, :50] = 255
+    baseline = analyze(image, .01, 'short.tiff')
+    assert baseline.summary['length_excluded_count'] == baseline.summary['boundary_excluded_count'] == 1
+    filters = SelectionFilters()
+    store = FeedbackStore(tmp_path)
+    review = ReviewSession(baseline, store, 'short.tiff', filters=filters)
+    assert review.result.summary['accepted_measurement_count'] == 1
+    with pytest.raises(ValueError, match='Below Minimum Fiber Length'):
+        review.correct(1, 'accepted', 'training')
+    with zipfile.ZipFile(BytesIO(result_archive(review.result))) as archive:
+        results = pd.read_csv(BytesIO(archive.read('fibers.csv')))
+        audit = pd.read_csv(BytesIO(archive.read('length_exclusions.csv')))
+        assert results.fiber_id.tolist() == [2]
+        assert audit.fiber_id.tolist() == [1]
+        assert 0 < audit.length_nm.iloc[0] < audit.minimum_length_nm.iloc[0] == 200
+    review.set_filters(replace(filters, min_length_um=0))
+    assert review.result.summary['length_excluded_count'] == 0
+    assert review.result.summary['boundary_excluded_count'] == 1
+    assert review.result.summary['accepted_measurement_count'] == 2
+    review.correct(1, 'accepted', 'training')
+    review.refresh()
+    review.set_filters(filters)
+    assert review.result.summary['review_approved_count'] == 1
+    assert review.result.summary['manual_reviewed_count'] == 0
+    review.set_filters(replace(filters, min_length_um=0))
+    assert review.result.summary['manual_reviewed_count'] == 1

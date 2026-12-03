@@ -471,6 +471,11 @@ def test_physical_filters_change_eligibility_without_geometry_or_image_encoding(
         assert app.dataframe[0].value.selection_category.tolist()==['too_small']
         assert json.loads(app.json[0].value)['accepted_measurement_count']==0
         assert app.session_state['review_context']!=context
+        assert widget(app,'button','Mark accepted').disabled
+        key = app.session_state['_active_review'].analysis_key
+        app.session_state['review-guided-' + key] = False
+        app.run(timeout=30)
+        widget(app,'selectbox','Object ID').set_value(1).run(timeout=30)
         widget(app,'button','Mark accepted').click().run(timeout=30)
         assert app.dataframe[0].value.manual_classification.tolist()==['accepted']
         assert app.dataframe[0].value.review_status.tolist()==['review_required']
@@ -547,3 +552,28 @@ def test_app_boundary_margin_reanalyzes_and_removes_candidate_from_review(upload
     assert app.dataframe[1].value.boundary_distance_px.tolist() == [2]
     assert widget(app, 'selectbox', 'Object ID').options == ['2']
     assert json.loads(app.json[0].value)['boundary_excluded_count'] == 1
+
+
+def test_live_minimum_length_reuses_calibration_and_geometry(uploads):
+    from collagen.pipeline import analyze_pixels
+
+    image = np.zeros((90, 140), np.uint16)
+    image[20:25, 15:30] = 45000
+    image[45:50, 30:100] = 45000
+    uploads['image'] = ('short-fibers.tiff', image_bytes(image))
+    with patch('collagen.pipeline.analyze_pixels', wraps=analyze_pixels) as geometry:
+        app = submit(AppTest.from_file(APP).run(timeout=30), calibration=.01)
+        length = widget(app, 'number_input', 'Minimum Fiber Length (nm)')
+        assert length.value == 200
+        assert app.dataframe[0].value.fiber_id.tolist() == [2]
+        assert widget(app, 'selectbox', 'Object ID').options == ['2']
+        assert json.loads(app.json[0].value)['length_excluded_count'] == 1
+        baseline = app.session_state['_baseline']
+        length.set_value(0.).run(timeout=30)
+        assert app.dataframe[0].value.fiber_id.tolist() == [1, 2]
+        assert widget(app, 'selectbox', 'Object ID').options == ['1', '2']
+        widget(app, 'number_input', 'Minimum Fiber Length (nm)').set_value(1000.).run(timeout=30)
+        assert app.dataframe[0].value.empty
+        assert widget(app, 'button', 'Mark accepted').disabled
+        assert json.loads(app.json[0].value)['length_excluded_count'] == 2
+        assert app.session_state['_baseline'] is baseline and geometry.call_count == 1

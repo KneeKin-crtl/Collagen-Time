@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 import json
-from numbers import Integral
+from numbers import Integral, Real
 import numpy as np
 import pandas as pd
 from .preprocessing import preprocess
@@ -9,7 +9,8 @@ from .detection import detect
 from .geometry import measure
 from .quality import classify, counted_candidates
 from .visualization import annotate
-from .exclusions import boundary_metadata, boundary_rows, overlap_pixels, validate_regions
+from .exclusions import (MINIMUM_FIBER_LENGTH_NM, below_minimum_length, boundary_metadata,
+                         boundary_rows, overlap_pixels, validate_regions)
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 
 COLUMNS = ["image_id", "fiber_id", "calibration_um_per_px", "area_px", "length_um", "mean_diameter_um", "diameter_sd_um", "diameter_samples", "endpoints", "border_touch", "boundary_excluded", "boundary_distance_px", "boundary_sides", "crossing_merge", "review_status", "qc_flags", "diameter_method", "excluded_region", "exclusion_overlap_px"]
@@ -125,25 +126,39 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
                          pd.DataFrame(rows, columns=PIXEL_COLUMNS), parameters, centerlines, diameter_points)
 
 
-def calibrate_analysis(pixels, calibration, render=True):
+def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMUM_FIBER_LENGTH_NM):
     """Convert distances only; do not rerun segmentation or alter pixel geometry."""
     if calibration is None or not np.isfinite(calibration) or calibration <= 0:
         raise ValueError('Enter a verified, finite, positive calibration in µm/pixel.')
+    if (isinstance(min_length_nm, bool) or not isinstance(min_length_nm, Real)
+            or not np.isfinite(min_length_nm) or min_length_nm < 0):
+        raise ValueError('Minimum fiber length must be finite and nonnegative in nm.')
     table = pixels.table.copy()
     for name in DISTANCE_FIELDS:
         table[name + '_um'] = table.pop(name + '_px') * calibration
     table['calibration_um_per_px'] = float(calibration)
     table = table[COLUMNS]
+    table['baseline_review_status'] = table.review_status
+    table['length_excluded'] = below_minimum_length(table.length_um.to_numpy(dtype=float),
+                                                    min_length_nm / 1000)
+    table.loc[table.length_excluded, 'review_status'] = 'review_required'
     accepted = table[counted_candidates(table)]
     summary = {'candidate_count': len(table), 'accepted_isolated_count': len(accepted),
                'review_required_count': len(table) - len(accepted),
+               'length_excluded_count': int(table.length_excluded.sum()),
                'boundary_excluded_count': int(boundary_rows(table).sum()),
                'excluded_region_count': int(table.excluded_region.sum()),
                'accepted_mean_length_um': float(accepted.length_um.mean()),
                'accepted_mean_diameter_um': float(accepted.mean_diameter_um.mean())}
-    parameters = {**pixels.parameters, 'calibration_um_per_px': float(calibration)}
+    parameters = {**pixels.parameters, 'calibration_um_per_px': float(calibration),
+                  'minimum_fiber_length_nm': float(min_length_nm)}
     id_labels = fiber_id_layout(pixels.labels, table) if render else None
-    annotated = composite_id_layer(pixels.annotated, fiber_id_layer(pixels.labels, id_labels)) if render else None
+    annotated = None
+    if render:
+        from .visualization import EXCLUDED_COLOR
+        annotated = pixels.annotated.copy()
+        annotated[np.isin(pixels.labels, table.loc[table.length_excluded, 'fiber_id'])] = EXCLUDED_COLOR
+        annotated = composite_id_layer(annotated, fiber_id_layer(pixels.labels, id_labels))
     return Analysis(pixels.original, pixels.mask, pixels.labels, annotated, table, summary, parameters,
                     centerlines=getattr(pixels,'centerlines',{}), id_labels=id_labels,
                     diameter_points=getattr(pixels, 'diameter_points', {}))
@@ -162,8 +177,9 @@ def ensure_annotation(result):
 
 
 def analyze(image, calibration, image_id="image", segmenter=None, sigma=0.0, min_area=20,
-            exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0):
+            exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0, *, min_length_nm=MINIMUM_FIBER_LENGTH_NM):
     if calibration is None or not np.isfinite(calibration) or calibration <= 0:
         raise ValueError('Enter a verified, finite, positive calibration in µm/pixel.')
     return calibrate_analysis(analyze_pixels(image, image_id, segmenter, sigma, min_area,
-                                           exclusion_px, exclusion_regions, boundary_margin_px), calibration)
+                                           exclusion_px, exclusion_regions, boundary_margin_px), calibration,
+                              min_length_nm=min_length_nm)

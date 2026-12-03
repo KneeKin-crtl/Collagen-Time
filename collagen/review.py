@@ -7,7 +7,9 @@ import numpy as np
 import pandas as pd
 from scipy.ndimage import find_objects
 
-from .exclusions import BOUNDARY_REASON, boundary_metadata, boundary_rows, overlap_pixels
+from .exclusions import (BOUNDARY_REASON, LENGTH_REASON, MINIMUM_FIBER_LENGTH_NM,
+                         automatic_exclusion_rows, below_minimum_length, boundary_metadata,
+                         boundary_rows, overlap_pixels)
 from .feedback import fingerprint, image_identity, pack_mask, unpack_mask
 from .geometry import measure
 from .learning import object_features, predict
@@ -103,6 +105,8 @@ class ReviewSession:
             bbox = (ys.start, xs.start, ys.stop, xs.stop)
             mask = b.labels[ys, xs] == fiber_id
             measurement = {k: v for k, v in row.items() if k != 'calibration_um_per_px'}
+            measurement['review_status'] = measurement.pop('baseline_review_status', row['review_status'])
+            measurement.pop('length_excluded', None)
             for name in DISTANCE_FIELDS:
                 measurement[name + '_px'] = measurement.pop(name + '_um') / calibration
             yy, xx = np.nonzero(mask)
@@ -111,7 +115,7 @@ class ReviewSession:
             objects.append(dict(object_key=fingerprint(self.analysis_key, mask_key), mask_key=mask_key,
                                 fiber_id=fiber_id, kind='detected', bbox=bbox, mask=mask,
                                 features=object_features(mask, gray[ys, xs], measurement),
-                                original_classification='accepted' if row['review_status'] == 'accepted' else 'rejected',
+                                original_classification='accepted' if measurement['review_status'] == 'accepted' else 'rejected',
                                 measurement=measurement))
         active = self.store.active_model()
         if active and objects:
@@ -140,6 +144,11 @@ class ReviewSession:
         policy = (':' + fingerprint(self.filters.parameters(), self.baseline.parameters['calibration_um_per_px'])[:16]
                   if self.filters is not None else '')
         return f'{self.analysis_key}:{self.revision}{policy}'
+
+    @property
+    def minimum_length_um(self):
+        return (self.filters.min_length_um if self.filters is not None else
+                self.baseline.parameters.get('minimum_fiber_length_nm', MINIMUM_FIBER_LENGTH_NM) / 1000)
 
     def set_filters(self, filters):
         if self.filters != filters:
@@ -227,16 +236,23 @@ class ReviewSession:
         table = pd.DataFrame(rows) if rows else self.empty_table()
         if self.filters is not None:
             table = apply_selection(table, self.filters)
+        else:
+            table['length_excluded'] = below_minimum_length(table.length_um.to_numpy(dtype=float),
+                                                          self.minimum_length_um)
+            table.loc[table.length_excluded, 'review_status'] = 'review_required'
+            table.loc[table.length_excluded, 'classification'] = 'rejected'
+            table.loc[table.length_excluded, 'included_in_measurement_statistics'] = False
         table['review_approved']=review_approved_candidates(table)
-        accepted = table.review_status.eq('accepted') if self.filters is not None else table.classification.eq('accepted')
+        accepted = table.classification.eq('accepted')
         measured = table[table.included_in_measurement_statistics.astype(bool)]
         summary = dict(candidate_count=len(table), accepted_count=int(accepted.sum()),
                        accepted_isolated_count=len(measured), accepted_measurement_count=len(measured),
                        accepted_pending_measurement_count=int(accepted.sum())-len(measured),
                        review_required_count=int((~accepted).sum()),
+                       length_excluded_count=int(table.length_excluded.sum()),
                        boundary_excluded_count=int(boundary_rows(table).sum()),
                        excluded_region_count=int(table.excluded_region.sum()),
-                       manual_reviewed_count=int(table.manual_classification.notna().sum()),
+                       manual_reviewed_count=int((table.manual_classification.notna() & ~automatic_exclusion_rows(table)).sum()),
                        manual_added_count=len(manuals),
                        review_approved_count=int(table.review_approved.sum()),
                        accepted_mean_length_um=float(measured.length_um.mean()),
@@ -244,7 +260,7 @@ class ReviewSession:
         if self.filters is not None:
             summary['accepted_isolated_count'] = int((~measured.border_touch.astype(bool)).sum())
             summary['manual_accepted_but_ineligible_count'] = int((table.manual_classification.eq('accepted')
-                & ~table.included_in_measurement_statistics.astype(bool)).sum())
+                & ~table.included_in_measurement_statistics.astype(bool) & ~automatic_exclusion_rows(table)).sum())
             summary['selection_categories'] = {name: int(table.selection_category.eq(name).sum())
                                                for name in ('accepted','rejected','out_of_range','too_small','ambiguous','noise')}
         if self.render:
@@ -259,7 +275,8 @@ class ReviewSession:
                 self._label_cache.update((item['fiber_id'], item) for item in additions)
             id_labels = [self._label_cache[i] for i in sorted(selected)]
             annotation = None
-        parameters = {**b.parameters, 'review': dict(analysis_key=self.analysis_key, image_key=self.image_key,
+        parameters = {**b.parameters, 'minimum_fiber_length_nm': self.minimum_length_um * 1000,
+                      'review': dict(analysis_key=self.analysis_key, image_key=self.image_key,
                       revision=self.revision, active_model=self.model['model_id'] if self.model else 'baseline',
                       history_event_ids=[int(o['state_event']) for o in self.objects if o['state_event']],
                       measurement_policy='Accepted objects with complete simple centerlines and reliable width; border/crossing/excluded-region objects stay out of measurement aggregates.',
@@ -309,7 +326,7 @@ class ReviewSession:
             # optional retained centerline coordinates.
             skeleton = np.any(b.annotated != b.annotated[...,:1], axis=2) & (b.labels > 0)
             canvas[skeleton] = colors[b.labels[skeleton]]
-        canvas[np.isin(b.labels, table.loc[boundary_rows(table), 'fiber_id'])] = EXCLUDED_COLOR
+        canvas[np.isin(b.labels, table.loc[automatic_exclusion_rows(table), 'fiber_id'])] = EXCLUDED_COLOR
         for obj in manuals:
             xy = np.asarray(obj['measurement']['_centerline_xy'], int)
             if xy.size:
@@ -325,6 +342,8 @@ class ReviewSession:
         row = self.result.table.loc[self.result.table.fiber_id.eq(fiber_id)].iloc[0]
         if row.boundary_excluded:
             raise ValueError(BOUNDARY_REASON)
+        if row.length_excluded:
+            raise ValueError(LENGTH_REASON)
         if label == 'accepted':
             accepted = set(self.result.table.loc[self.result.table.classification.eq('accepted'), 'fiber_id'])
             excluded = set(self.result.table.loc[boundary_rows(self.result.table), 'fiber_id'])
@@ -354,6 +373,8 @@ class ReviewSession:
         if conflicts:
             raise ValueError(f'The outline overlaps accepted objects {conflicts}. Reject them explicitly first; other objects are never changed silently.')
         m = measure(mask, 1., b.parameters['endpoint_exclusion_px'])
+        if below_minimum_length(m['length_um'] * b.parameters['calibration_um_per_px'], self.minimum_length_um):
+            raise ValueError(LENGTH_REASON)
         flags, status = classify(m, False, int(mask.sum()), b.parameters['min_area_px'])
         overlap = overlap_pixels(mask, bbox, b.parameters['exclusion_regions_xyxy'])
         if overlap:
@@ -409,6 +430,9 @@ class ReviewSession:
         if fiber_id == 0:
             raise ValueError('No detected object at that pixel. Zoom in, or outline a missed fiber.')
         row = self.result.table.loc[self.result.table.fiber_id.eq(fiber_id)].iloc[0]
+        if (event.get('guided') is True and not row.boundary_excluded and not row.length_excluded
+                and row.get('automatic_category', 'accepted') != 'accepted'):
+            raise ValueError('This fiber is available in free-form inspection.')
         label = ('accepted' if event['action'] == 'accept' else 'rejected' if event['action'] == 'reject'
                  else 'rejected' if row.review_approved else 'accepted')
         self.correct(fiber_id, label, role, event['token'])

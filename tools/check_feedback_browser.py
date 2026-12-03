@@ -266,6 +266,22 @@ def interactions(browser, url, root, output, network_latency_ms=0):
         return editor().locator('#outline-preview').evaluate(
             '(c,p)=>Array.from(c.getContext("2d").getImageData(p[0],p[1],1,1).data)',[x,y])
     active(1)
+    minimum = page.get_by_role('spinbutton', name='Minimum Fiber Length (nm)', exact=True)
+    expect(minimum).to_have_value('200.000')
+    minimum.fill('1000000');minimum.press('Tab')
+    expect(page.get_by_text('Automatically excluded below minimum fiber length: 2',exact=True)).to_be_visible()
+    active(None)
+    assert color(50,35)==[255,0,0] and color(50,115)==[255,0,0]
+    expect(editor().locator('#accept')).to_be_disabled()
+    editor().get_by_role('checkbox',name='Show short excluded fibers in red').uncheck()
+    assert color(50,35)==[200,200,200] and color(50,115)==[255,0,0]
+    editor().get_by_role('checkbox',name='Show short excluded fibers in red').check()
+    assert color(50,35)==[255,0,0]
+    minimum.fill('0');minimum.press('Tab')
+    expect(page.get_by_text('Automatically excluded below minimum fiber length: 0',exact=True)).to_be_visible()
+    active(1)
+    minimum.fill('200');minimum.press('Tab')
+    wait_idle();active(1)
     assert preview_pixel(50,32)[1]>200 and preview_pixel(50,32)[3]>230
     assert preview_pixel(50,75)[3]==0 and preview_pixel(500,500)[3]==0
     pixel=displayed_pixel(50,32)
@@ -553,7 +569,9 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     wait_saved()
     wait_color(50,35,False)
     assert_ids([])
-    # The same default click mode is accept/reject in this new image session.
+    # A research range suggestion stays available for an explicit free-form override.
+    active(None)
+    free_review()
     click(50,35)
     wait_color(50,35,True)
     assert_ids([1])
@@ -664,24 +682,12 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     page.get_by_role('button',name='Analyze image',exact=True).click()
     wait_saved()
     assert_ids([1,2])
-    for expected in (1,2,4):
-        if expected!=1:
-            editor().locator('#next').click();wait_saved()
-        active(expected)
-    assert preview_pixel(310,202)[1]>200 and preview_pixel(310,202)[3]>230
-    assert preview_pixel(350,170)[3]==0, 'The active highlight filled a bounding box rather than the crossing mask.'
-    assert preview_pixel(50,35)[3]==0, 'A non-target fiber received the active highlight.'
-    editor().locator('#zoom').fill('400');active(4)
-    centered=editor().locator('#image').evaluate('''c=>{
-        const v=c.parentElement,b=assets.reviewBounds.get(4);
-        const scale=c.getBoundingClientRect().width/c.width;
-        return Math.abs((v.scrollLeft+v.clientWidth/2)/scale-(b[0]+b[2])/2)<2 &&
-               Math.abs((v.scrollTop+v.clientHeight/2)/scale-(b[1]+b[3])/2)<2;
-    }''')
-    assert centered, 'Zoom did not keep the active crossing centered.'
-    pixel=displayed_pixel(310,202)
-    assert min(pixel[1:])>pixel[0]+60, ('Zoomed crossing target is not visibly cyan',pixel)
-    editor().locator('#zoom').fill('100')
+    active(1)
+    for expected in (2,1):
+        editor().locator('#next').click();wait_saved();active(expected)
+    click(310,205);active(1)
+    expect(editor().locator('#status')).to_contain_text('Available in free-form inspection')
+    assert preview_pixel(310,202)[3]==0
     free_review()
     editor().locator('#diagnostics').check()
     expect(editor().locator('#mode-label')).to_contain_text('Review mode')
@@ -783,17 +789,24 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert resolved_rows[5]['object_source']=='manual'
     assert float(resolved_rows[5]['length_um'])>0 and float(resolved_rows[5]['mean_diameter_um'])>0
     assert color(330,160)[0]>color(330,160)[1], 'Outline must not approve the entire connected crossing.'
-    # The outline covers part of fiber 4 in the click map. Selecting 4 through
-    # a still-visible vertical arm must show its complete original crossing,
-    # including the portion covered by 5, while measuring and deciding on 4.
-    editor().locator('#guided').check();wait_saved()
-    click(332,160);wait_saved();active(4)
+    # The new outline is independently eligible. The merged candidate stays
+    # available in free-form inspection and cannot replace the guided target.
+    editor().locator('#guided').check();wait_saved();active(1)
+    click(332,160);active(1)
     assert editor().locator('#image').evaluate('()=>assets.labels[202*assets.width+310]')==5
-    assert preview_pixel(310,202)[1]>200
-    expect(editor().locator('#measurement')).to_contain_text('Fiber 4 · Length unavailable')
     click(310,202);wait_saved();active(5)
     expect(editor().locator('#measurement')).to_contain_text('Fiber 5 · Length')
     assert preview_pixel(330,160)[3]==0
+    editor().locator('#zoom').fill('400');active(5)
+    centered=editor().locator('#image').evaluate('''c=>{
+        const v=c.parentElement,b=assets.reviewBounds.get(5);
+        const scale=c.getBoundingClientRect().width/c.width;
+        return Math.abs((v.scrollLeft+v.clientWidth/2)/scale-(b[0]+b[2])/2)<2 &&
+               Math.abs((v.scrollTop+v.clientHeight/2)/scale-(b[1]+b[3])/2)<2;
+    }''')
+    assert centered, 'Zoom did not keep the active outline centered.'
+    pixel=displayed_pixel(310,202)
+    assert min(pixel[1:])>pixel[0]+60, ('Zoomed outline target is not visibly cyan',pixel)
     editor().locator('#reject').click();wait_saved()
     assert (5,'rejected',1) in states() and (4,'accepted',1) in states()
     print('Crossing and overlapping outline retain exact masks, values and decision IDs',flush=True)
@@ -807,6 +820,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
                   left_accept_right_reject=True,keyboard_shortcuts=True,persistent_redo=True,
                   rapid_queue_exactly_once=True,failed_save_rollback=True,display_filters_only=True,review_progress=True,
                   research_range_filter=True,manual_range_override=True,reliability_gate=True,calibrated_csv_fields=True,
+                  live_minimum_length=True,short_exclusion_overlay_toggle=True,
                   uploaded_source_verified=True,same_name_replacement=True,network_latency_ms=network_latency_ms,
                   toolbar_accept_reject=True,confirmed_repaint_repairs_missed_preview=True,
                   composited_color_verified=True,high_id_mapping=True,toolbar_measurements_unchanged=True,

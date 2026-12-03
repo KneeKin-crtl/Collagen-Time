@@ -146,9 +146,11 @@ def automatic_analysis(image, doc, profile):
     table=apply_selection(table,filters)
     selected=table[table.included_in_measurement_statistics]
     summary={**analysis.summary,'accepted_count':len(selected),'accepted_measurement_count':len(selected),
-             'accepted_isolated_count':int((~selected.border_touch.astype(bool)).sum()),'review_required_count':len(table)-len(selected)}
+             'accepted_isolated_count':int((~selected.border_touch.astype(bool)).sum()),
+             'length_excluded_count':int(table.length_excluded.sum()),'review_required_count':len(table)-len(selected)}
     return replace(analysis,table=table,summary=summary,annotated=None,id_labels=None,parameters={**analysis.parameters,
-        'selection_filters':filters.parameters(),'model_id':checkpoint['model_id'],
+        'selection_filters':filters.parameters(), 'minimum_fiber_length_nm':filters.min_length_um * 1000,
+        'model_id':checkpoint['model_id'],
         'classifier_checkpoint_sha256':hashlib.sha256(Path(profile['classifier_checkpoint']).read_bytes()).hexdigest()})
 
 

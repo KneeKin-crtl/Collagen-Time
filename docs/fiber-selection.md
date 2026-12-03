@@ -10,12 +10,13 @@ create different instances, as before.
 ## Configure selection
 
 Open **Fiber selection and measurement eligibility** in the analysis controls,
-then select **Analyze image** to apply the submitted settings.
+then select **Analyze image** to apply the submitted settings. **Minimum Fiber
+Length (nm)** sits outside that form and updates current calibrated results live.
 
 | Setting | Initial value | Meaning |
 | --- | --- | --- |
 | Research diameter range | Disabled; 150–335 nm when enabled | Inclusive range for this research question, not a definition of a valid fiber |
-| Minimum length | 0 µm | Screen measured curved length |
+| Minimum Fiber Length (nm) | 200 nm | Exclude calibrated trace lengths below this value. Set it to 0 to turn off this screen |
 | Minimum component area | 0 µm² | `area_px × calibration²`; independent of diameter |
 | Minimum reliable mean width | 3 pixels | `mean_diameter_um / calibration_um_per_px`; configurable sampling screen |
 | Border exclusion | Enabled | Exclude truncated objects from measurements |
@@ -25,6 +26,16 @@ The earlier **Minimum accepted area (pixels)** baseline QC setting remains separ
 and is recorded in analysis parameters. Neither area setting is a fiber diameter.
 Zero disables a minimum size screen; the research range has its own enable switch.
 All physical conversions use the entered, verified isotropic calibration.
+
+You can lower the minimum below 200 nm for other use cases. A trace with a
+length equal to the cutoff passes this screen. Length uses the existing weighted
+skeleton path, converted from pixels using the original image calibration.
+Changing the cutoff reuses those measurements and reapplies eligibility.
+Short exclusions cannot be accepted or rejected manually. Use **Show short
+excluded fibers in red** to toggle their red masks independently of the saved
+data. The summary records their count, and `length_exclusions.csv` records the
+measured length and cutoff in nm. The per-fiber results, accepted dataset and
+measurement statistics omit these detections.
 
 Three pixels is a configurable mean-width heuristic, not a proven resolution limit.
 The minimum is applied to the mean of retained local width samples, not the thinnest
@@ -50,7 +61,9 @@ real fiber. Uncertain detections remain ambiguous; smooth fused fibers may escap
 automatic flags. Review accepted objects too. No new segmentation model, training
 method or confidence score is introduced by this feature.
 
-A human acceptance can override a research-range or classifier suggestion. It does
+Guided review queues candidates that pass automatic screening. Free-form
+inspection still supports crossing review, outline repair, and human overrides
+of research-range or classifier suggestions. It does
 not bypass configured minimum-size/reliability gates, excluded regions or missing
 geometry. Such a label is saved as `manual_classification=accepted`, but the object
 is green as a review approval, but excluded from measurements with its reason. Adjust the threshold or accurately outline
@@ -85,7 +98,7 @@ crossing policy. The “exclude” option removes them from the review-only view
 - Undo/Ctrl+Z and Redo/Ctrl+Y (also Ctrl+Shift+Z) preserve append-only history and
   restore the same IDs and masks. A fresh correction invalidates the redo branch.
 - **Hide automatic exclusions** and **Only requiring manual review** change only
-  visibility. QC exports retain those detections, including the separate boundary exclusion log.
+  visibility. QC exports retain the detections and separate boundary and length exclusion logs.
 - Progress reports reviewed/total detections, detections shown and selected measurable
   fibers. Only eligible measured fibers have numeric callouts matching exported `fiber_id` values.
   Green review approval is exported separately as `review_approved` and does not
