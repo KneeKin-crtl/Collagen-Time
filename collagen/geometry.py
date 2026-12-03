@@ -41,6 +41,7 @@ def measure(mask, calibration, exclusion_px=2.0):
     isolated = len(endpoints) == 2 and not junctions and len(seen) == len(graph)
     length = sum(sum(edges.values()) for edges in graph.values()) / 2 * calibration if isolated else np.nan
     diameters = np.array([])
+    diameter_points = np.empty((0, 2), dtype=np.int32)
     if isolated:
         # Ambiguous objects have no reported width. Avoid scanning their full
         # bounding box once per junction when that work cannot yield a result.
@@ -51,8 +52,9 @@ def measure(mask, calibration, exclusion_px=2.0):
             radius = max(exclusion_px, distance[y, x])
             reliable &= (yy - y)**2 + (xx - x)**2 > radius**2
         diameters = 2 * distance[reliable] * calibration
+        diameter_points = np.argwhere(reliable).astype(np.int32)
     return {"skeleton": skeleton, "endpoints": endpoints, "junctions": junctions,
             "isolated": isolated, "length_um": length,
             "mean_diameter_um": float(diameters.mean()) if diameters.size else np.nan,
             "diameter_sd_um": float(diameters.std(ddof=0)) if diameters.size else np.nan,
-            "diameter_samples": int(diameters.size)}
+            "diameter_samples": int(diameters.size), "diameter_points": diameter_points}

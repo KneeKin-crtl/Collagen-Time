@@ -193,6 +193,7 @@ class ReviewSession:
                                          if row['border_touch'] or row['crossing_merge'] or row['excluded_region'] else 'measurable')
             row['included_in_measurement_statistics'] = row['classification'] == 'accepted' and row['measurement_status'] == 'measurable'
             row.pop('_centerline_xy', None)
+            row.pop('_diameter_points_xy', None)
         table = pd.DataFrame(rows) if rows else self.empty_table()
         if self.filters is not None:
             table = apply_selection(table, self.filters)
@@ -241,12 +242,16 @@ class ReviewSession:
                 'research range/model suggestion, but cannot fabricate geometry or bypass reliability gates.')
         manual_masks = [(o['fiber_id'], o['bbox'], unpack_mask(o['mask'], o['bbox'])) for o in manuals]
         centerlines = dict(getattr(b, 'centerlines', {}))
+        diameter_points = dict(getattr(b, 'diameter_points', {}))
         for obj in manuals:
+            if '_diameter_points_xy' in obj['measurement']:
+                diameter_points[obj['fiber_id']] = np.asarray(
+                    obj['measurement']['_diameter_points_xy'], np.int32).reshape(-1, 2)[:, ::-1]
             xy = np.asarray(obj['measurement']['_centerline_xy'], np.int32)
             centerlines[obj['fiber_id']] = xy[:, ::-1] if xy.size else np.empty((0,2), np.int32)
         return Analysis(b.original, b.mask, labels, annotation, table, summary, parameters,
                         baseline_labels=b.labels, manual_masks=manual_masks, id_labels=id_labels,
-                        centerlines=centerlines)
+                        centerlines=centerlines, diameter_points=diameter_points)
 
     def empty_table(self):
         table = self.baseline.table.copy()
@@ -326,7 +331,8 @@ class ReviewSession:
                    qc_flags=';'.join(flags), diameter_method='2x_distance_transform_approximation',
                    excluded_region=bool(overlap), exclusion_overlap_px=overlap,
                    centroid_x=float(xx.mean()+x0), centroid_y=float(yy.mean()+y0),
-                   _centerline_xy=[[int(x+x0),int(y+y0)] for y,x in np.argwhere(m['skeleton'])])
+                   _centerline_xy=[[int(x+x0),int(y+y0)] for y,x in np.argwhere(m['skeleton'])],
+                   _diameter_points_xy=(m['diameter_points'] + (y0, x0))[:, ::-1].tolist())
         mask_key = fingerprint(self.image_key, bbox, pack_mask(mask))
         obj = dict(object_key=fingerprint(self.analysis_key, 'manual', uuid.uuid4().hex),
                    mask_key=mask_key, kind='manual', bbox=bbox, mask=mask, measurement=row,

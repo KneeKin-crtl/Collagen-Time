@@ -2,16 +2,23 @@
 
 **Guided review** is on by default. In Review mode, the first visible object
 without a saved human label becomes the active target. Its exact segmentation
-mask is highlighted in dark blue (`#00008B`) with a small white halo for contrast.
+mask is highlighted in cyan with a small white halo for contrast.
 Only this one object receives the temporary highlight. The toolbar names the
-same ID, and the Object ID dropdown shares the cursor.
+same ID, and the Object ID dropdown shares the cursor. The viewer displays
+calibrated length, approximate mean diameter, and diameter sample count for
+that ID. The dark centerline and endpoint rings show the geometry used for
+length, and gold marks the pixels sampled for the distance-transform diameter.
+Candidates with missing measurements display unavailable values. Older saved
+outlines can still show their centerline and values when sample coordinates
+were never recorded.
 
-Accept/Reject, A/R and classification clicks retain their existing decisions and
-immediate green/red preview. Guided review moves to the next visible unreviewed
+Accept/Reject, A/R and clicks on the active fiber apply to the displayed ID and
+immediately preview the decision in green/red. Clicking a different fiber in
+guided review selects it for inspection before a decision. Guided review moves to the next visible unreviewed
 ID in ascending order, wrapping only among unreviewed objects. A queued decision
 captures its own target ID before the cursor moves. A failed save restores the
 failed object's target and confirmed decision. Once no unreviewed objects remain
-in the current view, the cursor and blue layer clear and Accept/Reject disable;
+in the current view, the cursor and cyan layer clear and Accept/Reject disable;
 Next never silently falls back to already reviewed objects in Guided review.
 
 Next (N/P or arrow keys) and explicit Object ID choices can change the cursor
@@ -19,7 +26,7 @@ without saving a correction or creating a training example. The cursor is displa
 state, not a measurement or a stored classification. Filter changes keep a visible
 target, or choose a visible unreviewed replacement when the target is hidden.
 Clicking background clears the target without choosing a neighbor. Press Next
-to resume. Entering Outline mode clears the blue layer; returning to Review mode
+to resume. Entering Outline mode clears the cyan layer; returning to Review mode
 selects an unreviewed target again. Turn Guided review off to use the previous
 free-form inspection/outline-repair workflow and its dashed selection bounds.
 
@@ -29,9 +36,14 @@ free-form inspection/outline-repair workflow and its dashed selection bounds.
   actions and a bounded single-mask surface. It draws on the existing
   `outline-preview` canvas, in original image coordinates. That canvas is
   pointer-transparent and shares the source canvas's size, scale and scrolling.
+  The composited click map stores one ID per pixel. The review layer restores
+  occluded mask pixels by ID from the baseline labels and saved outline masks,
+  so one outline cannot remove part of a different fiber's highlight.
+  Centerline, endpoints and width samples use the original-image coordinates
+  retained when that same fiber was measured.
 - The preview is cleared before drawing a new target. Normal redraws, sprite
   confirmations, responsive resizing and iframe replacement restore the cursor
-  from the existing browser state. Reopening a new browser page starts from the
+  from the existing browser state. Zooming recenters on the active fiber. Reopening a new browser page starts from the
   first remaining unreviewed object in that view.
 - `collagen/review_ui.py` mirrors explicit Object ID changes with a transient
   `selection_request`. Selection-only component messages validate the context
@@ -39,7 +51,7 @@ free-form inspection/outline-repair workflow and its dashed selection bounds.
   Accepted/rejected event payloads carry the next cursor separately from the
   object's immutable decision target.
 - `data-active-fiber-id` on the main and preview canvases exposes the exact visual
-  target for browser verification. The blue layer never changes the original
+  target for browser verification. The cyan layer never changes the original
   canvas, green/red decision canvas, segmentation labels, ID layouts or exports.
 
 The highlight is **steady, not animated**. There are no blink timers or animation

@@ -18,8 +18,8 @@
  </div></div>
  <div class="tool-group" role="group" aria-label="Classification controls">
  <span class="group-title">Classification</span><div class="button-row">
- <button id="accept" aria-label="Accept selected (A)">Accept selected (A)</button>
- <button id="reject" aria-label="Reject selected (R)">Reject selected (R)</button>
+ <button id="accept">Accept selected (A)</button>
+ <button id="reject">Reject selected (R)</button>
  <button id="resolve" hidden>Outline selected fiber</button>
  <button id="next">Next unreviewed (N)</button>
  </div></div>
@@ -34,13 +34,14 @@
  <label class="select-control">Show <select id="viewMode" aria-label="Detection visibility"><option value="all">All detections</option><option value="hide_auto">Hide automatic exclusions</option><option value="review">Only requiring manual review</option></select></label>
  <label><input id="shortcuts" type="checkbox" checked> Keyboard shortcuts</label>
  <label><input id="showIds" type="checkbox" checked> Show accepted fiber IDs</label>
- <label><input id="guided" type="checkbox" checked> Guided review (blue target, auto-advance)</label>
+ <label><input id="guided" type="checkbox" checked> Guided review (cyan target, auto-advance)</label>
  <label>Zoom <input aria-label="Zoom" id="zoom" type="range" min="50" max="800" value="100" step="25"> <span id="zoomLabel">100%</span></label>
  <label><input id="diagnostics" type="checkbox"> Click diagnostics</label>
 </div>
 <div id="mode-label" role="status">Review mode · left-click approves / right-click rejects</div>
 <div id="selected" aria-live="polite">Select a colored object to inspect its category.</div>
-<div id="status" role="status">Left-click to accept, right-click to reject. Wait for all corrections to be saved before exporting or closing.</div>
+<div id="measurement" aria-live="polite" hidden></div>
+<div id="status" role="status">Wait for all corrections to be saved before exporting or closing.</div>
 <div class="results-grid" aria-label="Microscope image comparison">
  <section aria-labelledby="original-title">
   <h3 id="original-title">Original Microscope Image</h3>
@@ -53,7 +54,7 @@
  </section>
 </div>
 <div id="review-progress" aria-live="polite"></div>
-<div class="legend"><span class="blue">Dark blue: active review target (temporary)</span><span class="green">Green: approved mask (#00FF00 tint)</span><span class="red">Red: rejected or unapproved mask</span><span>Green approval does not guarantee usable measurements. Measurement counts and ID labels include measurable fibers only.</span></div>
+<div class="legend"><span class="cyan">Cyan: active fiber mask</span><span>Dark line and rings: centerline and endpoints</span><span>Gold: diameter sample positions</span><span class="green">Green: approved mask (#00FF00 tint)</span><span class="red">Red: rejected or unapproved mask</span><span>Green approval does not guarantee usable measurements. Measurement counts and ID labels include measurable fibers only.</span></div>
 <details id="diagnostic-panel" hidden><summary>Click diagnostics (local, last 40 records)</summary><pre id="click-log"></pre></details>
 <script src="editor.js"></script>
 </body>

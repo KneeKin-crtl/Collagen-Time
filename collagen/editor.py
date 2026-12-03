@@ -1,9 +1,11 @@
 """Offline Streamlit component; browser sends original-pixel coordinates only."""
 import base64
+import json
 from io import BytesIO
 
 import cv2
 import numpy as np
+import pandas as pd
 from PIL import Image
 import streamlit as st
 import streamlit.components.v1 as components
@@ -56,9 +58,26 @@ def editor_assets(result):
     encoded = np.empty(labels.shape + (3,), np.uint8)
     for channel in range(3):
         encoded[...,channel] = (labels >> (channel * 8)) & 255
+    # One pixel can belong to multiple measured masks. Keep the hit map
+    # intact and restore only the pixels hidden by a later outline.
+    hidden = {}
+    baseline = getattr(result, 'baseline_labels', None)
+    if baseline is not None and baseline is not labels:
+        yy, xx = np.where((baseline != labels) & (baseline != 0))
+        for y, x in zip(yy.tolist(), xx.tolist()):
+            hidden.setdefault(int(baseline[y, x]), []).append([x, y])
+    for fiber_id, (y0, x0, y1, x1), mask in getattr(result, 'manual_masks', ()):
+        yx = np.argwhere(mask & (labels[y0:y1, x0:x1] != fiber_id))
+        if yx.size:
+            hidden[int(fiber_id)] = (yx + (y0, x0))[:, ::-1].tolist()
     original, note = original_preview(result.original)
     return dict(original_image=original, original_note=note,
-                base_image=image_url(display_rgb(result.original)), label_map=image_url(encoded))
+                base_image=image_url(display_rgb(result.original)), label_map=image_url(encoded),
+                hidden_mask_pixels=hidden,
+                centerlines={int(i): yx[:, ::-1].tolist()
+                             for i, yx in getattr(result, 'centerlines', {}).items()},
+                diameter_points={int(i): yx[:, ::-1].tolist()
+                                 for i, yx in getattr(result, 'diameter_points', {}).items()})
 
 
 def label_sprite(labels, item):
@@ -112,6 +131,10 @@ def editor_objects(table):
         objects.append(dict(fiber_id=int(row['fiber_id']), accepted=row['review_status']=='accepted',
                             approved=bool(approved),
                             measurable=bool(finite and not hard),
+                            length_um=float(row['length_um']) if pd.notna(row.get('length_um')) and np.isfinite(row['length_um']) else None,
+                            mean_diameter_um=float(row['mean_diameter_um']) if pd.notna(row.get('mean_diameter_um')) and np.isfinite(row['mean_diameter_um']) else None,
+                            diameter_samples=int(row.get('diameter_samples', 0)),
+                            endpoints=json.loads(row.get('endpoints', '[]')),
                             category=category, automatic_category=automatic,
                             manual=manual if isinstance(manual,str) else None,
                             saved_event=saved_event,
