@@ -29,6 +29,7 @@ class Analysis:
     manual_masks: list = field(default_factory=list)
     centerlines: dict = field(default_factory=dict)
     id_labels: list | None = None
+    diameter_points: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -41,6 +42,7 @@ class PixelAnalysis:
     table: pd.DataFrame
     parameters: dict
     centerlines: dict = field(default_factory=dict)
+    diameter_points: dict = field(default_factory=dict)
 
 
 def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=20,
@@ -56,7 +58,7 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
     if mask.shape != gray.shape or mask.dtype != bool:
         raise ValueError("Segmenter must return a boolean mask at original resolution.")
     labels, regions = detect(mask)
-    rows, objects, centerlines = [], [], {}
+    rows, objects, centerlines, diameter_points = [], [], {}, {}
     for region in regions:
         component = region.image
         y0, x0, y1, x1 = region.bbox
@@ -80,6 +82,7 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
         # Retain existing geometry for display; never recover centerlines from
         # a rendered image, where text could obscure or resemble skeleton pixels.
         centerlines[int(region.label)] = np.argwhere(m['skeleton']).astype(np.int32) + np.asarray((y0,x0),np.int32)
+        diameter_points[int(region.label)] = m["diameter_points"] + (y0, x0)
     parameters = {
         'segmentation': segmentation_parameters(segmenter),
         'sigma_px': float(sigma), 'min_area_px': int(min_area), 'endpoint_exclusion_px': float(exclusion_px),
@@ -87,7 +90,7 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
         'exclusion_policy': 'intersecting candidates retained and flagged; excluded from accepted statistics',
     }
     return PixelAnalysis(image, mask, labels, annotate(image, objects, regions_to_exclude),
-                         pd.DataFrame(rows, columns=PIXEL_COLUMNS), parameters, centerlines)
+                         pd.DataFrame(rows, columns=PIXEL_COLUMNS), parameters, centerlines, diameter_points)
 
 
 def calibrate_analysis(pixels, calibration, render=True):
@@ -109,7 +112,8 @@ def calibrate_analysis(pixels, calibration, render=True):
     id_labels = fiber_id_layout(pixels.labels, table) if render else None
     annotated = composite_id_layer(pixels.annotated, fiber_id_layer(pixels.labels, id_labels)) if render else None
     return Analysis(pixels.original, pixels.mask, pixels.labels, annotated, table, summary, parameters,
-                    centerlines=getattr(pixels,'centerlines',{}), id_labels=id_labels)
+                    centerlines=getattr(pixels,'centerlines',{}), id_labels=id_labels,
+                    diameter_points=getattr(pixels, 'diameter_points', {}))
 
 
 def ensure_annotation(result):

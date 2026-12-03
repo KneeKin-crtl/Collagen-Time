@@ -74,3 +74,34 @@ def test_local_id_sprite_has_plain_black_glyphs_and_no_leader_ink_on_fiber():
     assert not leader[mask!=0,3].any()
     assert text[...,3].any() and np.any(text[...,3]==0)
     assert not text[...,:3].any() and not leader[...,:3].any()
+
+
+def test_review_geometry_retains_occluded_pixels_and_calibrated_measurements():
+    from collagen.pipeline import analyze
+
+    shape = (100, 140)
+    mask = np.zeros(shape, bool)
+    mask[15:22, 10:65] = True
+    for y in range(30, 75):
+        mask[y, y + 2:y + 9] = True
+    source = np.where(mask, 200, 40).astype(np.uint8)
+    result = analyze(source, 0.5, segmenter=lambda _: mask)
+    result.baseline_labels = result.labels.copy()
+    result.labels[17:24, 20:30] = 3
+    result.manual_masks = [(3, (17, 20, 24, 30), np.ones((7, 10), bool))]
+    payload = editor_assets(result)
+    for fiber_id in (1, 2):
+        row = editor_objects(result.table)[fiber_id - 1]
+        restored = result.labels == fiber_id
+        for x, y in payload['hidden_mask_pixels'].get(fiber_id, ()):
+            restored[y, x] = True
+        np.testing.assert_array_equal(restored, result.baseline_labels == fiber_id)
+        centerline = set(map(tuple, payload['centerlines'][fiber_id]))
+        samples = set(map(tuple, payload['diameter_points'][fiber_id]))
+        assert set(map(tuple, row['endpoints'])) <= centerline
+        assert samples <= centerline
+        assert len(samples) == row['diameter_samples'] > 0
+        assert all(restored[y, x] for x, y in centerline)
+        assert row['length_um'] == result.table.iloc[fiber_id - 1].length_um
+        assert row['mean_diameter_um'] == result.table.iloc[fiber_id - 1].mean_diameter_um
+    np.testing.assert_array_equal(result.original, source)

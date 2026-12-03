@@ -266,15 +266,22 @@ def interactions(browser, url, root, output, network_latency_ms=0):
         return editor().locator('#outline-preview').evaluate(
             '(c,p)=>Array.from(c.getContext("2d").getImageData(p[0],p[1],1,1).data)',[x,y])
     active(1)
-    assert preview_pixel(50,35)[2]>120 and preview_pixel(50,35)[3]>230
+    assert preview_pixel(50,32)[1]>200 and preview_pixel(50,32)[3]>230
     assert preview_pixel(50,75)[3]==0 and preview_pixel(500,500)[3]==0
-    pixel=displayed_pixel(50,35)
-    assert pixel[2]>pixel[0]+60 and pixel[2]>pixel[1]+60, ('Active highlight is not visibly blue',pixel)
+    pixel=displayed_pixel(50,32)
+    assert min(pixel[1:])>pixel[0]+60, ('Active highlight is not visibly cyan',pixel)
+    expect(editor().locator('#measurement')).to_contain_text('Fiber 1 · Length')
+    sample=editor().locator('#outline-preview').evaluate('()=>assets.diameterPoints[1][Math.floor(assets.diameterPoints[1].length/2)]')
+    assert all(abs(a-b)<=2 for a,b in zip(preview_pixel(*sample),[255,202,54,255])), sample
     assert editor().locator('#outline-preview').evaluate('e=>getComputedStyle(e).pointerEvents')=='none'
     source_before=original_pixels()
     analysis_before=editor().locator('#image').evaluate('c=>c.toDataURL()')
     before_states=states()
     guide_before=export_rows('guided-before.csv')
+    first=next(row for row in guide_before if row['fiber_id']=='1')
+    measurement=editor().locator('#measurement').text_content()
+    assert f"Length {float(first['length_um']):.5g} µm" in measurement
+    assert f"diameter {float(first['mean_diameter_um']):.5g} µm" in measurement
     page.get_by_role('button',name='Prepare QC archive',exact=True).click()
     wait_saved();active(1)
     with page.expect_download() as downloaded:
@@ -296,8 +303,9 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert states()==before_states, 'Highlighting, resize or zoom saved a correction.'
     # Repaint and a Streamlit rerender must leave the same exact target active.
     editor().locator('#showIds').uncheck();editor().locator('#showIds').check()
-    editor().locator('#next').click();wait_saved();active(2)
-    assert preview_pixel(50,35)[3]==0 and preview_pixel(50,75)[3]>230
+    click(50,75);wait_saved();active(2)
+    expect(editor().locator('#measurement')).to_contain_text('Fiber 2 · Length')
+    assert preview_pixel(50,35)[3]==0 and preview_pixel(50,72)[3]>230
     assert states()==before_states
     wait_idle()
     page.get_by_text('Review by object ID and save confirmations',exact=True).click()
@@ -358,7 +366,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     editor().locator('#image').evaluate("()=>{args.context='deliberately-stale-guided-test';}")
     editor().locator('#reject').click();wait_saved();active(1)
     assert states()==before_states
-    # Switching away from review clears the transient blue layer; returning
+    # Switching away from review clears the transient cyan layer; returning
     # chooses the first unreviewed object without changing source measurements.
     editor().locator('#outline').click();active(None)
     editor().locator('#toggle').click();wait_saved();active(1)
@@ -654,12 +662,19 @@ def interactions(browser, url, root, output, network_latency_ms=0):
         if expected!=1:
             editor().locator('#next').click();wait_saved()
         active(expected)
-    assert preview_pixel(310,205)[2]>120 and preview_pixel(310,205)[3]>230
+    assert preview_pixel(310,202)[1]>200 and preview_pixel(310,202)[3]>230
     assert preview_pixel(350,170)[3]==0, 'The active highlight filled a bounding box rather than the crossing mask.'
     assert preview_pixel(50,35)[3]==0, 'A non-target fiber received the active highlight.'
     editor().locator('#zoom').fill('400');active(4)
-    pixel=displayed_pixel(310,205)
-    assert pixel[2]>pixel[0]+60 and pixel[2]>pixel[1]+60, ('Zoomed crossing target is not visibly blue',pixel)
+    centered=editor().locator('#image').evaluate('''c=>{
+        const v=c.parentElement,b=assets.reviewBounds.get(4);
+        const scale=c.getBoundingClientRect().width/c.width;
+        return Math.abs((v.scrollLeft+v.clientWidth/2)/scale-(b[0]+b[2])/2)<2 &&
+               Math.abs((v.scrollTop+v.clientHeight/2)/scale-(b[1]+b[3])/2)<2;
+    }''')
+    assert centered, 'Zoom did not keep the active crossing centered.'
+    pixel=displayed_pixel(310,202)
+    assert min(pixel[1:])>pixel[0]+60, ('Zoomed crossing target is not visibly cyan',pixel)
     editor().locator('#zoom').fill('100')
     free_review()
     editor().locator('#diagnostics').check()
@@ -759,7 +774,20 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert resolved_rows[4]['object_source']=='manual'
     assert float(resolved_rows[4]['length_um'])>0 and float(resolved_rows[4]['mean_diameter_um'])>0
     assert color(330,160)[0]>color(330,160)[1], 'Outline must not approve the entire connected crossing.'
-    print('Missing-geometry diagnosis, selected-fiber outline, repeated left/right approval and CSV inclusion passed',flush=True)
+    # The outline covers part of fiber 4 in the click map. Selecting 4 through
+    # a still-visible vertical arm must show its complete original crossing,
+    # including the portion covered by 5, while measuring and deciding on 4.
+    editor().locator('#guided').check();wait_saved()
+    click(332,160);wait_saved();active(4)
+    assert editor().locator('#image').evaluate('()=>assets.labels[202*assets.width+310]')==5
+    assert preview_pixel(310,202)[1]>200
+    expect(editor().locator('#measurement')).to_contain_text('Fiber 4 · Length unavailable')
+    click(310,202);wait_saved();active(5)
+    expect(editor().locator('#measurement')).to_contain_text('Fiber 5 · Length')
+    assert preview_pixel(330,160)[3]==0
+    editor().locator('#reject').click();wait_saved()
+    assert (5,'rejected',1) in states() and (4,'accepted',1) in states()
+    print('Crossing and overlapping outline retain exact masks, values and decision IDs',flush=True)
     assert not errors, errors
     report = dict(exact_object_click=True,zoom_mapping=True,manual_outline=True,csv_updated=True,
                   restored_after_reopen=True,persistent_undo=True,insufficient_data_notice=True,

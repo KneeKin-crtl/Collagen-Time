@@ -7,7 +7,7 @@ const originalCanvas=$('original-image'),originalCtx=originalCanvas.getContext('
 const originalViewport=$('original-viewport'),preview=$('outline-preview'),previewCtx=preview.getContext('2d');
 const zoom=$('zoom');
 const APPROVED_RGB=[0,255,0],REJECTED_RGB=[255,0,0],OVERLAY_OPACITY=.6;
-const ACTIVE_REVIEW_RGB=[0,0,139]; // DarkBlue; transient preview layer only.
+const ACTIVE_REVIEW_RGB=[0,240,255];
 let args=null,state=null,assets=null,committedKey=null,objects=new Map(),origin='*',generation=0,ready=false,fit=1,down=null,lastHeight=0;
 let activeMask=null;
 // Streamlit may replace an iframe during reruns. Keep the queue and decoded
@@ -49,6 +49,7 @@ function controls(){
   $('reference').setAttribute('aria-pressed',String(state?.mode==='reference'));
   $('mode-label').textContent=state?.mode==='reference'?'Independent reference mode · draw a human boundary; predictions stay unchanged':
     state?.mode==='outline'?'Outline mode · left-click adds boundary points':
+    state?.guided?'Guided review · click a different fiber to inspect it before deciding':
     state?.clickMode==='toggle'?'Review mode · left-click toggles approval / right-click rejects':'Review mode · left-click approves / right-click rejects';
   $('diagnostic-panel').hidden=!state?.diagnostics;
 }
@@ -117,6 +118,13 @@ function updateMetadata(){
     nextReviewId()===null?'No unreviewed fibers remain in the current view.':'Press Next unreviewed to resume guided review.' :
     'Select a colored object. A: accept · R: reject · N: next unreviewed · Ctrl+Z / Ctrl+Y: undo / redo.';
   $('selected').textContent=selected?`Fiber ${selected.fiber_id}: ${decision}${reason?' · '+reason:''}`:guidance;
+  const showMeasurement=ready && state.mode==='review' && visible(selected);
+  const format=value=>value===null?'unavailable':Number(value.toPrecision(5))+' µm';
+  const sampleNote=selected && selected.diameter_samples && !assets.diameterPoints[selected.fiber_id]?
+    ' · Sample positions unavailable for this saved outline':'';
+  $('measurement').hidden=!showMeasurement;
+  $('measurement').textContent=showMeasurement?
+    `Fiber ${selected.fiber_id} · Length ${format(selected.length_um)} · Approx. mean diameter ${format(selected.mean_diameter_um)} · ${selected.diameter_samples} diameter samples${sampleNote}`:'';
   points();controls();height();
 }
 function intersects(a,b){return a[0]<b[2] && b[0]<a[2] && a[1]<b[3] && b[1]<a[3];}
@@ -170,16 +178,19 @@ function reconcile(previous){
 }
 function reviewMask(id){
   if(activeMask?.assets===assets && activeMask.id===id)return activeMask;
-  const bounds=assets.bounds.get(id);if(!bounds)return null;
+  const bounds=assets.reviewBounds.get(id);if(!bounds)return null;
   const [x,y,right,bottom]=bounds,width=right-x,height=bottom-y;
   const surface=window.parent.document.createElement('canvas');surface.width=width;surface.height=height;
   const context=surface.getContext('2d'),image=context.createImageData(width,height);
-  for(let row=0;row<height;row++)for(let col=0;col<width;col++){
-    if(assets.labels[(y+row)*assets.width+x+col]!==id)continue;
+  function colorPixel(col,row){
     const p=(row*width+col)*4;
     image.data[p]=ACTIVE_REVIEW_RGB[0];image.data[p+1]=ACTIVE_REVIEW_RGB[1];
     image.data[p+2]=ACTIVE_REVIEW_RGB[2];image.data[p+3]=235;
   }
+  for(let row=0;row<height;row++)for(let col=0;col<width;col++){
+    if(assets.labels[(y+row)*assets.width+x+col]===id)colorPixel(col,row);
+  }
+  for(const [px,py] of assets.hiddenMaskPixels[id]||[])colorPixel(px-x,py-y);
   context.putImageData(image,0,0);
   activeMask={assets,id,surface,x,y};return activeMask;
 }
@@ -196,10 +207,22 @@ function points(){
     if(mask){
       previewCtx.save();
       // A small white halo gives thin/dark masks contrast at any display scale.
-      // The dark blue pixels themselves follow only this segmentation ID.
+      // The cyan fill follows the measured mask, including occluded pixels.
       previewCtx.shadowColor='#fff';previewCtx.shadowBlur=3/scale;
       previewCtx.drawImage(mask.surface,mask.x,mask.y);
-      previewCtx.shadowBlur=0;previewCtx.drawImage(mask.surface,mask.x,mask.y);
+      previewCtx.shadowBlur=0;
+      previewCtx.drawImage(mask.surface,mask.x,mask.y);
+      const size=Math.max(1,1/scale);
+      const id=state.selected;
+      for(const [pixels,color] of [[assets.centerlines[id],'#102039'],[assets.diameterPoints[id],'#ffca36']]){
+        previewCtx.fillStyle=color;
+        for(const [x,y] of pixels||[])previewCtx.fillRect(x+.5-size/2,y+.5-size/2,size,size);
+      }
+      previewCtx.lineWidth=1.5/scale;
+      previewCtx.strokeStyle='#102039';
+      for(const [x,y] of objects.get(id).endpoints){
+        previewCtx.beginPath();previewCtx.arc(x+.5,y+.5,4/scale,0,2*Math.PI);previewCtx.stroke();
+      }
       previewCtx.restore();
     }
   }else if(active){
@@ -262,7 +285,8 @@ function classify(id,action,extra={}){
     included_in_measurements:objects.get(id).accepted && objects.get(id).measurable});
 }
 function focusSelected(){
-  const bounds=assets.bounds.get(state.selected),scale=fit*Number(zoom.value)/100;
+  const bounds=(state.guided?assets.reviewBounds:assets.bounds).get(state.selected);
+  const scale=fit*Number(zoom.value)/100;
   if(!bounds)return;
   viewport.scrollLeft=Math.max(0,(bounds[0]+bounds[2])/2*scale-viewport.clientWidth/2);
   viewport.scrollTop=Math.max(0,(bounds[1]+bounds[3])/2*scale-viewport.clientHeight/2);
@@ -285,7 +309,7 @@ function setMode(mode){if(!editable())return;const oldMode=state.mode;state.mode
   if(mode==='reference'){state.points=[];state.referenceContext=args.reference_context;}
   if(mode==='review' && state.guided){state.selected=nextReviewId();state.reviewInitialized=true;focusSelected();}
   if(oldMode==='reference' || mode==='reference')paintRect([0,0,canvas.width,canvas.height]);
-  updateMetadata();if(mode==='review')syncSelection();status(mode==='reference'?'Draw an independent reference boundary. Save reference boundary does not alter predictions.':mode==='outline'?'Trace one separated boundary, then Save outline. Backspace removes a vertex.':'Left accept / right reject, or choose Toggle mode.');}
+  updateMetadata();if(mode==='review')syncSelection();status(mode==='reference'?'Draw an independent reference boundary. Save reference boundary does not alter predictions.':mode==='outline'?'Trace one separated boundary, then Save outline. Backspace removes a vertex.':'Select a fiber to review.');}
 $('toggle').onclick=()=>setMode('review');$('outline').onclick=()=>setMode('outline');
 $('reference').onclick=()=>{if(args.reference_enabled)setMode('reference');};
 $('clear').onclick=()=>{state.points=[];points();controls();};
@@ -312,7 +336,7 @@ $('guided').onchange=e=>{
 $('viewMode').onchange=e=>{state.viewMode=e.target.value;
   const moved=ensureReviewTarget();paintRect([0,0,canvas.width,canvas.height]);updateMetadata();if(moved)focusSelected();syncSelection();};
 $('showIds').onchange=e=>{state.showIds=e.target.checked;paintRect([0,0,canvas.width,canvas.height]);updateMetadata();};
-zoom.oninput=()=>{state.zoom=zoom.value;resize();};
+zoom.oninput=()=>{state.zoom=zoom.value;resize();if(state.guided && state.mode==='review')focusSelected();};
 canvas.oncontextmenu=e=>{if(state?.mode==='review')e.preventDefault();};
 canvas.onpointerdown=e=>{down=editable()?{x:e.clientX,y:e.clientY,button:e.button,assetKey:committedKey}:null;};
 canvas.onpointerup=e=>{
@@ -333,6 +357,9 @@ canvas.onpointerup=e=>{
     state.selected=null;updateMetadata();
     syncSelection();
     status('No visible detected object at that pixel. Selection cleared; background never selects a neighbor.');return;
+  }
+  if(state.guided && state.selected!==id && (button===0 || button===2)){
+    state.selected=id;state.reviewInitialized=true;focusSelected();updateMetadata();syncSelection();return;
   }
   const action=button===2?'reject':state.clickMode==='toggle' && obj.approved?'reject':'accept';
   if(button===0 || button===2)classify(id,action,{x,y});
@@ -375,7 +402,19 @@ async function loadAssets(data){
         else bounds.set(id,[x,y,x+1,y+1]);}
     }
     mapCanvas.width=0;mapCanvas.height=0;
-    return {original,baseCtx,width,height,labels,bounds,sprites:new Map()};
+    const hiddenMaskPixels=data.hidden_mask_pixels||{},reviewBounds=new Map(bounds);
+    for(const [id,pixels] of Object.entries(hiddenMaskPixels)){
+      const box=bounds.get(Number(id));
+      if(!box)continue;
+      const full=box.slice();
+      for(const [x,y] of pixels){
+        full[0]=Math.min(full[0],x);full[1]=Math.min(full[1],y);
+        full[2]=Math.max(full[2],x+1);full[3]=Math.max(full[3],y+1);
+      }
+      reviewBounds.set(Number(id),full);
+    }
+    return {original,baseCtx,width,height,labels,bounds,reviewBounds,hiddenMaskPixels,
+      centerlines:data.centerlines||{},diameterPoints:data.diameter_points||{},sprites:new Map()};
   })();
   shared.assets.set(key,promise);
   // Bound decoded image memory, retaining only the two most recent geometries.
@@ -402,7 +441,9 @@ window.addEventListener('message',async event=>{
     }
     if(state.inflight.action==='reference_outline' && data.event_ok){state.points=[];state.mode='review';state.repaintAfterReference=true;}
     if(!data.event_ok){state.queue=[];
-      if(state.guided && Number.isInteger(state.inflight.fiber_id))state.selected=state.inflight.fiber_id;
+      if(state.guided && Number.isInteger(state.inflight.fiber_id)){
+        state.selected=state.inflight.fiber_id;state.refocusAfterRender=true;
+      }
       notice='Save failed; provisional changes were restored to the confirmed state. '+notice;}
     if(data.event_ok && state.guided && ['undo','redo'].includes(state.inflight.action)){
       state.reviewInitialized=false;state.syncCursorAfterRender=true;
@@ -470,8 +511,9 @@ window.addEventListener('message',async event=>{
       for(const rect of oldRects)paintRect(rect);
       paintObjects(spriteChanges);
     }
+    if(state.refocusAfterRender){state.refocusAfterRender=false;focusSelected();}
     if(state.repaintAfterReference){state.repaintAfterReference=false;paintRect([0,0,canvas.width,canvas.height]);points();}
-    status(pending().length?'Saving corrections… Keep this tab open until all corrections are saved.':notice||'All corrections saved. Left accept / right reject. A/R/N and Undo/Redo work when the image has keyboard focus.');
+    status(pending().length?'Saving corrections… Keep this tab open until all corrections are saved.':notice||'All corrections saved. A/R/N and Undo/Redo work when the image has keyboard focus.');
     if(state.syncCursorAfterRender && !pending().length){state.syncCursorAfterRender=false;syncSelection();}
     pump();
   }catch(error){if(id!==generation)return;ready=false;controls();status(error.message+' Review is disabled; refresh before editing.');}

@@ -24,12 +24,17 @@ def request_review_selection(selected_key, request_key):
                                        fiber_id=st.session_state.get(selected_key))
 
 
+def visible_review_objects(table, view_mode):
+    return [obj for obj in editor_objects(table)
+            if view_mode == 'all'
+            or (view_mode == 'hide_auto' and (obj['accepted'] or obj['manual'] is not None))
+            or (view_mode == 'review' and obj['needs_review'])]
+
+
 def next_review_object(table, selected=None, view_mode='all'):
     """Choose an unreviewed visible cursor target without changing decisions."""
-    ids = sorted(o['fiber_id'] for o in editor_objects(table)
-                 if o['fiber_id'] != selected and o['manual'] is None
-                 and (view_mode == 'all' or
-                      (o['accepted'] or o['manual'] is not None if view_mode == 'hide_auto' else o['needs_review'])))
+    ids = sorted(obj['fiber_id'] for obj in visible_review_objects(table, view_mode)
+                 if obj['fiber_id'] != selected and obj['manual'] is None)
     return next((fiber_id for fiber_id in ids if selected is not None and fiber_id > selected),
                 ids[0] if ids else None)
 
@@ -195,14 +200,17 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
         st.warning('Some accepted objects cannot provide reliable complete measurements. Their original QC flags are retained. Outline a separated individual fiber if appropriate; accepting a merged or truncated object does not reconstruct its missing centerline.')
 
     with st.expander('Review by object ID and save confirmations', expanded=False):
-        st.caption(f'Object classifier: {model_name}. Left-click to accept; right-click to reject. A/R accept/reject the selected object, N advances, Ctrl+Z undoes and Ctrl+Y redoes. Choose Toggle mode for the earlier click behavior. Background never selects a neighbor.')
-        ids = result.table.fiber_id.tolist()
+        st.caption(f'Object classifier: {model_name}. A/R accept/reject the selected object, N advances, Ctrl+Z undoes and Ctrl+Y redoes. In guided review, clicking a different fiber selects it for inspection.')
+        guided = st.session_state.get('review-guided-' + key, True)
+        view_mode = st.session_state.get('review-view-' + key, 'all')
+        ids = ([obj['fiber_id'] for obj in visible_review_objects(result.table, view_mode)]
+               if guided else result.table.fiber_id.tolist())
         if st.session_state.get(selected_key) is not None and st.session_state.get(selected_key) not in ids:
             st.session_state[selected_key] = None
         selected = st.selectbox('Object ID', ids, index=None, key=selected_key, disabled=not ids,
                                 on_change=request_review_selection, args=(selected_key, selection_key))
         st.caption('Use these buttons to confirm an already correct decision as a reviewed training/evaluation example. A click toggle also saves a reviewed example. Each object is one detected mask; connected fibers may share a mask until individually outlined.')
-        st.caption('The selected Object ID shares the main viewer target. Guided review highlights that mask in dark blue and advances to the next unreviewed object after acceptance or rejection. Turn Guided review off for free-form inspection or outline repair. Blue is temporary and never exported.')
+        st.caption('The selected Object ID shares the main viewer target. Guided review highlights that mask in cyan and shows its measurement geometry and advances to the next unreviewed object after acceptance or rejection. Turn Guided review off for free-form inspection or outline repair. The cyan highlight is temporary and never exported.')
         columns = st.columns(4)
         accept = columns[0].button('Mark accepted', disabled=selected is None)
         reject = columns[1].button('Mark rejected', disabled=selected is None)
