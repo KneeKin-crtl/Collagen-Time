@@ -119,11 +119,12 @@ def validate_checkpoint_groups(checkpoint, documents, registry_documents=()):
 
 
 def automatic_analysis(image, doc, profile):
-    allowed={'segmentation','sigma','min_area','exclusion_px','exclusion_regions','selection_filters','classifier_checkpoint'}
+    allowed={'segmentation','sigma','min_area','exclusion_px','exclusion_regions','boundary_margin_px','selection_filters','classifier_checkpoint'}
     if set(profile)-allowed:raise ValueError('Unknown profile settings; model/ground-truth fields cannot enter segmentation.')
     pixels=analyze_pixels(image,doc['image_id'],ThresholdSegmenter(**profile.get('segmentation',{})),
                          sigma=profile.get('sigma',0.),min_area=profile.get('min_area',20),
-                         exclusion_px=profile.get('exclusion_px',2.),exclusion_regions=profile.get('exclusion_regions',()))
+                         exclusion_px=profile.get('exclusion_px',2.),exclusion_regions=profile.get('exclusion_regions',()),
+                         boundary_margin_px=profile.get('boundary_margin_px', 0))
     calibration=doc.get('calibration_um_per_px')
     if calibration is None:
         if profile.get('classifier_checkpoint'):raise ValueError('Verified per-image calibration is required for classifier eligibility comparison.')
@@ -226,7 +227,7 @@ def evaluate_dataset(manifest_path, output, profiles=None, split='test', iou_thr
     profiles=deepcopy(profiles or DEFAULT_PROFILES)
     if 'original' not in profiles:raise ValueError('Keep an explicit original baseline profile.')
     if not np.isfinite(iou_threshold) or not 0<iou_threshold<=1:raise ValueError('Match IoU must be greater than zero and at most one.')
-    contexts=[fingerprint({k:p.get(k,BASELINE.get(k)) for k in ('min_area','exclusion_px','exclusion_regions','selection_filters')})
+    contexts=[fingerprint({k:p.get(k,BASELINE.get(k)) for k in ('min_area','exclusion_px','exclusion_regions','boundary_margin_px','selection_filters')})
               for p in profiles.values()]
     if len(set(contexts))!=1:
         raise ValueError('All methods must share measurement/QC definitions and exclusion regions for a fair comparison.')

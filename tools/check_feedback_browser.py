@@ -277,7 +277,12 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     source_before=original_pixels()
     analysis_before=editor().locator('#image').evaluate('c=>c.toDataURL()')
     before_states=states()
+    assert color(50,115)==[255,0,0]
+    click(50,115);active(1)
+    expect(editor().locator('#status')).to_contain_text('Excluded: Image Boundary Contact')
+    assert states()==before_states
     guide_before=export_rows('guided-before.csv')
+    assert {int(row['fiber_id']) for row in guide_before} == {1,2}
     first=next(row for row in guide_before if row['fiber_id']=='1')
     measurement=editor().locator('#measurement').text_content()
     assert f"Length {float(first['length_um']):.5g} µm" in measurement
@@ -288,6 +293,8 @@ def interactions(browser, url, root, output, network_latency_ms=0):
         page.get_by_role('button',name='Download all QC outputs',exact=True).click()
     downloaded.value.save_as(output/'guided-active-qc.zip')
     with zipfile.ZipFile(output/'guided-active-qc.zip') as archive:
+        log=list(csv.DictReader(archive.read('boundary_exclusions.csv').decode().splitlines()))
+        assert [(r['fiber_id'],r['reason']) for r in log]==[('3','Excluded: Image Boundary Contact')]
         for name in ('review_overlay.tiff','count_overlay.tiff'):
             pixel=Image.open(BytesIO(archive.read(name))).getpixel((50,35))
             assert pixel[1]>pixel[0] and pixel[1]>pixel[2], (name,'Blue review cursor leaked into export',pixel)
@@ -335,10 +342,9 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     editor().locator('#accept').click();active(2);wait_saved()
     assert (1,'accepted',1) in states() and (2,None,1) in states()
     assert preview_pixel(50,35)[3]==0 and color(50,35)[1]>color(50,35)[0]
-    editor().locator('#reject').click();active(3);wait_saved()
-    assert (2,'rejected',1) in states()
     editor().locator('#reject').click();active(None);wait_saved()
-    assert (3,'rejected',1) in states()
+    assert (2,'rejected',1) in states()
+    assert (3,None,1) in states()
     assert not editor().locator('#outline-preview').evaluate(
         'c=>c.getContext("2d").getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===3 && v!==0)')
     expect(editor().locator('#accept')).to_be_disabled()
@@ -350,7 +356,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     fields=('fiber_id','length_um','mean_diameter_um','diameter_sd_um','calibration_um_per_px')
     assert [[r[k] for k in fields] for r in guide_before]==[[r[k] for k in fields] for r in guide_after]
     assert [int(r['fiber_id']) for r in guide_after if r['included_in_measurement_statistics']=='True']==[1]
-    for expected in (3,2,1):
+    for expected in (2,1):
         editor().locator('#undo').click();wait_saved();active(expected)
     assert states()==before_states
     editor().locator('#image').evaluate('''c=>{
@@ -358,8 +364,8 @@ def interactions(browser, url, root, output, network_latency_ms=0):
             c.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
     }''')
     active(None);wait_saved()
-    assert states()==[(1,'accepted',1),(2,'rejected',1),(3,'accepted',1)], 'Rapid guided decisions changed the wrong IDs.'
-    for expected in (3,2,1):
+    assert states()==[(1,'accepted',1),(2,'rejected',1),(3,None,1)], 'Rapid guided decisions changed the wrong IDs.'
+    for expected in (2,1):
         editor().locator('#undo').click();wait_saved();active(expected)
     assert states()==before_states
     # A deliberately rejected save must restore its target, not silently skip it.
@@ -440,7 +446,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     downloaded.value.save_as(output/'fibers.csv')
     with (output/'fibers.csv').open(encoding='utf-8',newline='') as csv_file:
         rows = list(csv.DictReader(csv_file))
-    assert len(rows)==4 and rows[0]['classification']=='rejected'
+    assert len(rows)==3 and rows[0]['classification']=='rejected'
     assert rows[-1]['object_source']=='manual' and float(rows[-1]['length_um'])>0
     assert rows[-1]['included_in_measurement_statistics']=='True'
     before_labels=id_labels()
@@ -523,10 +529,10 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     editor().locator('#viewMode').select_option('review')
     wait_saved()
     assert color(50,75)==[200,200,200]
-    assert color(50,115)[0]>color(50,115)[1]
+    assert color(50,115)==[200,200,200]
     editor().get_by_role('button',name='Next unreviewed (N)',exact=True).click()
     wait_saved()
-    assert 'Fiber 3:' in editor().locator('#selected').inner_text()
+    assert 'Fiber 3:' not in editor().locator('#selected').inner_text()
     assert states()==before_states
     editor().locator('#viewMode').select_option('all')
     wait_saved()
@@ -561,7 +567,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     downloaded.value.save_as(output/'range-fibers.csv')
     with (output/'range-fibers.csv').open(encoding='utf-8',newline='') as csv_file:
         range_rows=list(csv.DictReader(csv_file))
-    assert len(range_rows)==3 and range_rows[0]['automatic_category']=='out_of_range'
+    assert len(range_rows)==2 and range_rows[0]['automatic_category']=='out_of_range'
     assert range_rows[0]['selection_category']=='accepted' and range_rows[1]['selection_category']=='out_of_range'
     assert range_rows[0]['manual_classification']=='accepted'
     assert float(range_rows[0]['mean_diameter_nm'])==float(range_rows[0]['mean_diameter_um'])*1000
@@ -658,7 +664,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     page.get_by_role('button',name='Analyze image',exact=True).click()
     wait_saved()
     assert_ids([1,2])
-    for expected in (1,2,3,4):
+    for expected in (1,2,4):
         if expected!=1:
             editor().locator('#next').click();wait_saved()
         active(expected)
@@ -690,11 +696,11 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     expect(editor().locator('#selected')).to_contain_text('Length / Diameter unavailable')
     expect(editor().locator('#review-progress')).to_contain_text('Selected measurable fibers: 2')
     expect(editor().locator('#resolve')).to_be_visible()
-    blocked_rows=export_rows('blocked-approval.csv')
-    assert blocked_rows[3]['manual_classification']=='accepted'
-    assert blocked_rows[3]['included_in_measurement_statistics']=='False'
-    assert blocked_rows[3]['review_approved']=='True'
-    assert blocked_rows[3]['length_um']==blocked_rows[3]['mean_diameter_um']==''
+    blocked_row=next(row for row in export_rows('blocked-approval.csv') if row['fiber_id']=='4')
+    assert blocked_row['manual_classification']=='accepted'
+    assert blocked_row['included_in_measurement_statistics']=='False'
+    assert blocked_row['review_approved']=='True'
+    assert blocked_row['length_um']==blocked_row['mean_diameter_um']==''
     trace=json.loads(editor().locator('#click-log').text_content())
     exact=[e for e in trace if e['stage']=='click' and e['fiber_id']==4][-1]
     assert abs(exact['image_xy'][0]-310)<1 and abs(exact['image_xy'][1]-205)<1
@@ -702,9 +708,11 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert any(e['stage']=='redraw' and 4 in e['fiber_ids'] for e in trace)
     assert color(350,170)==[80,80,80], 'Approval colored the bounding box instead of the segmented mask.'
     editor().locator('#zoom').fill('400')
-    click(50,115)  # Approve a second ineligible mask using the zoomed mapping.
-    wait_color(50,115,True)
-    assert color(310,205)[1]>color(310,205)[0], 'A second approval erased the first.'
+    before_states=states()
+    click(50,115)
+    expect(editor().locator('#status')).to_contain_text('Excluded: Image Boundary Contact')
+    assert states()==before_states and color(50,115)==[255,0,0]
+    assert color(310,205)[1]>color(310,205)[0]
     assert_ids([1,2])
     approved=editor().locator('#image').get_attribute('data-approved-fiber-ids')
     before_states=states()
@@ -749,7 +757,8 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     page.get_by_role('button',name='Analyze image',exact=True).click()
     wait_saved()
     free_review()
-    wait_color(310,205,True);wait_color(50,115,True)
+    wait_color(310,205,True)
+    assert color(50,115)==[255,0,0]
     assert_ids([1,2])
     click(310,205);wait_saved()
     editor().get_by_role('button',name='Outline selected fiber',exact=True).click()
@@ -767,12 +776,12 @@ def interactions(browser, url, root, output, network_latency_ms=0):
         click(310,205);wait_color(310,205,True)
         assert_ids([1,2,5])
         assert color(50,35)[1]>color(50,35)[0] and color(50,75)[1]>color(50,75)[0]
-    resolved_rows=export_rows('resolved-approval.csv')
-    assert resolved_rows[3]['included_in_measurement_statistics']=='False'
-    assert resolved_rows[3]['length_um']==resolved_rows[3]['mean_diameter_um']==''
-    assert resolved_rows[4]['included_in_measurement_statistics']=='True'
-    assert resolved_rows[4]['object_source']=='manual'
-    assert float(resolved_rows[4]['length_um'])>0 and float(resolved_rows[4]['mean_diameter_um'])>0
+    resolved_rows={int(row['fiber_id']):row for row in export_rows('resolved-approval.csv')}
+    assert resolved_rows[4]['included_in_measurement_statistics']=='False'
+    assert resolved_rows[4]['length_um']==resolved_rows[4]['mean_diameter_um']==''
+    assert resolved_rows[5]['included_in_measurement_statistics']=='True'
+    assert resolved_rows[5]['object_source']=='manual'
+    assert float(resolved_rows[5]['length_um'])>0 and float(resolved_rows[5]['mean_diameter_um'])>0
     assert color(330,160)[0]>color(330,160)[1], 'Outline must not approve the entire connected crossing.'
     # The outline covers part of fiber 4 in the click map. Selecting 4 through
     # a still-visible vertical arm must show its complete original crossing,

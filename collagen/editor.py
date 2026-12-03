@@ -11,6 +11,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from .resources import resource_root
+from .exclusions import BOUNDARY_REASON
 from .quality import approval_block_details, review_approved_candidates
 
 editor_path = resource_root() / 'assets' / 'fiber_editor'
@@ -110,6 +111,7 @@ def editor_objects(table):
     for row,approved in zip(table.to_dict('records'),review_approved_candidates(table)):
         if not row.get('visible_in_overlay',True):
             continue
+        boundary = bool(row.get('boundary_excluded', False) or row.get('border_touch', False))
         category=row.get('selection_category','accepted' if row['review_status']=='accepted' else 'ambiguous')
         automatic=row.get('automatic_category',category)
         manual=row.get('manual_classification')
@@ -130,6 +132,8 @@ def editor_objects(table):
             saved_event=0
         objects.append(dict(fiber_id=int(row['fiber_id']), accepted=row['review_status']=='accepted',
                             approved=bool(approved),
+                            boundary_excluded=boundary,
+                            boundary_reason=BOUNDARY_REASON if boundary else None,
                             measurable=bool(finite and not hard),
                             length_um=float(row['length_um']) if pd.notna(row.get('length_um')) and np.isfinite(row['length_um']) else None,
                             mean_diameter_um=float(row['mean_diameter_um']) if pd.notna(row.get('mean_diameter_um')) and np.isfinite(row['mean_diameter_um']) else None,
@@ -138,7 +142,7 @@ def editor_objects(table):
                             category=category, automatic_category=automatic,
                             manual=manual if isinstance(manual,str) else None,
                             saved_event=saved_event,
-                            can_accept=not hard,
+                            can_accept=not hard and not boundary,
                             automatic_reason=row.get('automatic_exclusion_reason',row.get('qc_flags','')),
                             reason=row.get('exclusion_reason',row.get('qc_flags','')),
                             needs_review=bool(row.get('requires_manual_review',row['review_status']!='accepted')),

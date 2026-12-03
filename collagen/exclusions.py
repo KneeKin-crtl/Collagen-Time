@@ -5,6 +5,28 @@ from skimage.measure import label, regionprops
 from .preprocessing import normalize
 
 
+BOUNDARY_REASON = 'Excluded: Image Boundary Contact'
+
+
+def boundary_metadata(bbox, shape, margin):
+    """A tight component box records the closest occupied pixel to each edge."""
+    y0, x0, y1, x1 = bbox
+    height, width = shape[:2]
+    distances = {'top': y0, 'bottom': height - y1, 'left': x0, 'right': width - x1}
+    distance = min(distances.values())
+    return dict(border_touch=distance == 0, boundary_excluded=distance <= margin,
+                boundary_distance_px=distance,
+                boundary_sides=';'.join(side for side, gap in distances.items() if gap <= margin))
+
+
+def boundary_rows(table):
+    """Include older records that predate the configurable margin."""
+    contact = table['border_touch'].fillna(False).astype(bool)
+    if 'boundary_excluded' in table:
+        contact |= table['boundary_excluded'].fillna(False).astype(bool)
+    return contact
+
+
 def validate_regions(regions, shape):
     height, width = shape[:2]
     checked = []

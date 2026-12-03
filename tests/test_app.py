@@ -168,10 +168,11 @@ def test_app_imagej_report_with_missing_and_unmatched_measurements(uploads):
     assert counts['accepted_matched_count'] == 1
     assert counts['review_required_matched_count'] == 1
     assert counts['unmatched_manual_count'] == 1
-    stats = app.dataframe[1].value.set_index('measurement')
+    assert app.dataframe[1].value.fiber_id.tolist() == [1]
+    stats = app.dataframe[2].value.set_index('measurement')
     assert stats.loc['length_um', 'paired_count'] == 0
     assert stats.loc['mean_diameter_um', 'paired_count'] == 1
-    assert app.dataframe[2].value.set_index('fiber_id').loc[3, '_merge'] == 'right_only'
+    assert app.dataframe[3].value.set_index('fiber_id').loc[3, '_merge'] == 'right_only'
 
 
 def test_app_workbook_review_without_an_image(uploads):
@@ -529,3 +530,20 @@ def test_browser_asset_acknowledgment_uses_references_and_cache_miss_restores_la
     restored=json.loads(app.main.get('component_instance')[0].proto.json_args)
     assert restored['original_image']==args['original_image'] and restored['label_map']==args['label_map']
     assert restored['objects'][0]['manual']=='rejected'
+
+
+
+def test_app_boundary_margin_reanalyzes_and_removes_candidate_from_review(uploads):
+    image = np.zeros((90, 140), np.uint16)
+    image[20:29, 2:90] = 45000
+    image[45:54, 20:120] = 45000
+    uploads['image'] = ('margin.tiff', image_bytes(image))
+    app = submit(AppTest.from_file(APP).run(timeout=30))
+    assert app.dataframe[0].value.fiber_id.tolist() == [1, 2]
+    widget(app, 'number_input', 'Boundary exclusion margin (pixels)').set_value(2)
+    widget(app, 'button', 'Analyze image').click().run(timeout=30)
+    assert not app.exception and not app.error
+    assert app.dataframe[0].value.fiber_id.tolist() == [2]
+    assert app.dataframe[1].value.boundary_distance_px.tolist() == [2]
+    assert widget(app, 'selectbox', 'Object ID').options == ['2']
+    assert json.loads(app.json[0].value)['boundary_excluded_count'] == 1

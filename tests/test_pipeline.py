@@ -31,12 +31,14 @@ def test_segmentation_and_qc_export():
     assert result.table.crossing_merge.sum() == 1
     assert 'below_min_area' in ';'.join(result.table.qc_flags)
     with zipfile.ZipFile(BytesIO(result_archive(result))) as archive:
-        assert len(archive.namelist()) == 10
+        assert len(archive.namelist()) == 11
         assert 'review_overlay.tiff' in archive.namelist()
         assert np.array_equal(tifffile.imread(BytesIO(archive.read('original.tiff'))), image)
         labels = tifffile.imread(BytesIO(archive.read('labels.tiff')))
         assert np.array_equal(labels, result.labels)
-        assert len(pd.read_csv(BytesIO(archive.read('fibers.csv')))) == 4
+        assert len(pd.read_csv(BytesIO(archive.read('fibers.csv')))) == 3
+        audit = pd.read_csv(BytesIO(archive.read('boundary_exclusions.csv')))
+        assert audit.fiber_id.tolist() == result.table.loc[result.table.border_touch, 'fiber_id'].tolist()
         assert json.loads(archive.read('summary.json'))['candidate_count'] == 4
 
 
@@ -130,7 +132,12 @@ def test_local_component_measurement_preserves_global_geometry(monkeypatch):
     assert result.mask.shape == image.shape
     assert result.annotated.shape == image.shape + (3,)
     assert all(h < image.shape[0] and w < image.shape[1] for h, w in shapes)
+    assert len(shapes) == 1
     for row in result.table.itertuples():
+        if row.boundary_excluded:
+            assert np.isnan(row.length_um) and np.isnan(row.mean_diameter_um)
+            assert row.diameter_samples == 0 and json.loads(row.endpoints) == []
+            continue
         reference = measure(result.labels == row.fiber_id, .3)
         assert row.length_um == pytest.approx(reference['length_um'])
         assert row.mean_diameter_um == pytest.approx(reference['mean_diameter_um'])
@@ -138,3 +145,66 @@ def test_local_component_measurement_preserves_global_geometry(monkeypatch):
         assert json.loads(row.endpoints) == [[int(x), int(y)] for y, x in reference['endpoints']]
     assert result.table.border_touch.tolist() == [False, True]
     assert result.table.review_status.tolist() == ['accepted', 'review_required']
+
+
+def test_boundary_margin_checks_mask_extents_on_all_borders_and_corner(monkeypatch):
+    import collagen.pipeline as pipeline
+    from collagen.geometry import measure
+
+    mask = np.zeros((160, 180), bool)
+    mask[:8, 25:65] = True
+    mask[-8:, 25:65] = True
+    mask[30:70, :8] = True
+    mask[30:70, -8:] = True
+    mask[:8, -32:] = True
+    mask[85:93, 45:100] = True
+    mask[110:118, 2:55] = True
+    assert not measure(mask[:8, 25:65], 1)['skeleton'][0].any()
+
+    measured = []
+
+    def capture(component, *args):
+        measured.append(component.shape)
+        return measure(component, *args)
+
+    monkeypatch.setattr(pipeline, 'measure', capture)
+    image = mask.astype(np.uint8) * 255
+    baseline = analyze(image, .5, segmenter=lambda _: mask)
+    assert baseline.summary['boundary_excluded_count'] == 5
+    by_sides = baseline.table.loc[baseline.table.boundary_excluded, 'boundary_sides']
+    assert set(by_sides) == {'top', 'bottom', 'left', 'right', 'top;right'}
+    assert len(measured) == baseline.summary['accepted_isolated_count'] == 2
+    excluded = baseline.table.loc[baseline.table.boundary_excluded]
+    assert excluded[['length_um', 'mean_diameter_um', 'diameter_sd_um']].isna().all().all()
+    assert np.all(baseline.annotated[np.isin(baseline.labels, excluded.fiber_id)] == [255, 0, 0])
+    assert not (set(excluded.fiber_id) & baseline.centerlines.keys())
+
+    measured.clear()
+    wider = analyze(image, .5, segmenter=lambda _: mask, boundary_margin_px=2)
+    assert wider.summary['boundary_excluded_count'] == 6
+    assert len(measured) == wider.summary['accepted_isolated_count'] == 1
+    near = wider.table.loc[wider.table.boundary_distance_px.eq(2)].iloc[0]
+    assert near.boundary_excluded and not near.border_touch and near.boundary_sides == 'left'
+    interior = wider.table.loc[~wider.table.boundary_excluded].iloc[0]
+    assert wider.summary['accepted_mean_length_um'] == interior.length_um
+    assert wider.summary['accepted_mean_diameter_um'] == interior.mean_diameter_um
+
+
+def test_boundary_component_is_retained_when_opening_removes_contact():
+    image = np.zeros((100, 140), np.uint8)
+    image[15:26, 12:80] = 255
+    image[20, :12] = 255
+    image[50:61, 30:95] = 255
+    segmenter = ThresholdSegmenter(opening_radius=2)
+    assert not segmenter(image / 255.)[:, 0].any()
+    result = analyze(image, 1, segmenter=segmenter)
+    excluded_id = result.labels[20, 0]
+    assert excluded_id > 0 and result.labels[20, 50] == excluded_id
+    assert result.summary['boundary_excluded_count'] == result.summary['accepted_isolated_count'] == 1
+    assert result.table.loc[result.table.fiber_id.eq(excluded_id), 'length_um'].isna().all()
+
+
+@pytest.mark.parametrize('margin', [-1, 0.5, True])
+def test_boundary_margin_requires_nonnegative_integer_pixels(margin):
+    with pytest.raises(ValueError, match='nonnegative integer'):
+        analyze(np.zeros((20, 20), np.uint8), 1, boundary_margin_px=margin)

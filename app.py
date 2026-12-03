@@ -6,8 +6,8 @@ from collagen.preprocessing import normalize
 from collagen.loading import load_image
 from collagen.pipeline import analyze_pixels, calibrate_analysis, ensure_annotation
 from collagen.segmentation import ThresholdSegmenter
-from collagen.exclusions import suggest_scale_bar_region, validate_regions
-from collagen.export import csv_bytes, result_archive
+from collagen.exclusions import boundary_rows, suggest_scale_bar_region, validate_regions
+from collagen.export import boundary_exclusion_log, csv_bytes, result_archive
 from collagen.validation import comparison_report
 from collagen.workbook import import_workbook, workbook_summary, image_manifest
 from collagen.resources import asset_path
@@ -29,7 +29,7 @@ def cached_pixels(data, filename, settings):
     image, _ = load_preview(data, filename)
     return analyze_pixels(image, filename, ThresholdSegmenter(**settings['segmentation']),
                           settings['sigma'], settings['min_area'], settings['exclusion_px'],
-                          settings['exclusion_regions'])
+                          settings['exclusion_regions'], settings.get('boundary_margin_px', 0))
 
 
 st.set_page_config(page_title='Collagen Fiber Analyzer', page_icon=str(asset_path('collagen.png')), layout='wide')
@@ -84,10 +84,11 @@ with st.sidebar:
             min_length_um = st.number_input('Minimum fiber length (µm)', min_value=0., value=0.)
             min_area_um2 = st.number_input('Minimum component area (µm²)', min_value=0., value=0., format='%.6f')
             min_width_px = st.number_input('Minimum reliable mean width (pixels)', min_value=0., value=3.)
-            exclude_border = st.checkbox('Exclude border-truncated fibers from measurements', value=True)
+            boundary_margin = st.number_input('Boundary exclusion margin (pixels)', min_value=0, value=0, step=1,
+                help='0 excludes masks touching an image edge. A higher value also excludes masks within that distance of any edge.')
             crossing_policy = st.selectbox('Crossing / merged candidates', ['review','exclude'],
                 format_func=lambda value: 'Require manual review' if value == 'review' else 'Automatically exclude; retain for audit')
-            st.caption('Filters retain every detection. Diameter range is optional and is not a definition of a valid fiber. Area uses µm², not diameter. Width screening uses mean distance-transform diameter / calibration; it does not prove optical resolution. Unchecking border exclusion permits flagged partial lengths. Crossing/merged objects with missing geometry cannot contribute measurements.')
+            st.caption('Filters retain every detection. Diameter range is optional and is not a definition of a valid fiber. Area uses µm², not diameter. Width screening uses mean distance-transform diameter / calibration; it does not prove optical resolution. Masks touching an edge or within the boundary margin are automatically excluded before measurement. Crossing/merged objects with missing geometry cannot contribute measurements.')
         with st.expander('Advanced Settings — Image Regions', expanded=True):
             exclude_region = False
             scale_review = 'no_proposal'
@@ -123,14 +124,14 @@ if submitted:
         settings = dict(segmentation=dict(method=method, bright=bright, threshold=threshold,
                         block_size=int(block), opening_radius=int(opening), closing_radius=int(closing)),
                         sigma=sigma, min_area=int(min_area), exclusion_px=exclusion,
-                        exclusion_regions=regions)
+                        exclusion_regions=regions, boundary_margin_px=int(boundary_margin))
         if background_sigma:
             settings['segmentation']['background_sigma_px']=background_sigma
         if method=='hysteresis':
             settings['segmentation'].update(low_threshold=hysteresis_low,high_threshold=hysteresis_high)
         filters = SelectionFilters(research_range_enabled=research_range, min_diameter_nm=min_diameter_nm,
                     max_diameter_nm=max_diameter_nm, min_length_um=min_length_um, min_area_um2=min_area_um2,
-                    min_width_px=min_width_px, exclude_border=exclude_border, crossing_policy=crossing_policy)
+                    min_width_px=min_width_px, crossing_policy=crossing_policy)
         request = dict(image_key=image_key, calibration=calibration, settings=settings,
                        scale_bar_review=scale_review, selection_filters=filters.parameters())
         if st.session_state.get('request') != request:
@@ -169,8 +170,15 @@ if request is not None and image is not None and request['image_key'] == image_k
                 cols[1].image(ensure_annotation(result), caption='Measured accepted fiber IDs and centerlines; rejected or unmeasurable objects have no ID label')
         with st.container(key='measurement-results'):
             st.subheader('Measurements & results')
-            measurement_table(result.table)
-            st.download_button('Download per-fiber CSV', csv_bytes(result.table), 'fibers.csv', 'text/csv')
+            per_fiber = result.table.loc[~boundary_rows(result.table)]
+            measurement_table(per_fiber)
+            st.download_button('Download per-fiber CSV', csv_bytes(per_fiber), 'fibers.csv', 'text/csv')
+            boundary_log = boundary_exclusion_log(result)
+            if not boundary_log.empty:
+                with st.expander(f'Image boundary exclusions ({len(boundary_log)})'):
+                    st.dataframe(boundary_log, hide_index=True)
+                    st.download_button('Download boundary exclusion log', csv_bytes(boundary_log),
+                                       'boundary_exclusions.csv', 'text/csv')
             if 'included_in_measurement_statistics' in result.table:
                 st.download_button('Download measurable accepted fibers CSV',
                                    csv_bytes(result.table[result.table.included_in_measurement_statistics.astype(bool)]),

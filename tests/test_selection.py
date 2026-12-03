@@ -106,17 +106,14 @@ def test_short_simple_fiber_without_reliable_width_samples_stays_too_small():
     assert not row.included_in_measurement_statistics and np.isnan(row.mean_diameter_um)
 
 
-def test_border_option_retains_partial_length_and_quality_flags():
-    source=table(border_touch=True,qc_flags='border_truncated',automatic_classification='rejected')
-    assert apply_selection(source,SelectionFilters()).selection_category.iloc[0]=='ambiguous'
-    allowed=apply_selection(source,SelectionFilters(exclude_border=False)).iloc[0]
-    assert allowed.selection_category=='accepted' and allowed.included_in_measurement_statistics
-    assert allowed.measurement_status=='partial_or_flagged'
-    assert 'partial_length_border_included_by_policy' in allowed.quality_flags
-    assert allowed.length_um==5.
-    barred=apply_selection(table(excluded_region=True,manual_classification='accepted'),
-                           SelectionFilters(exclude_border=False)).iloc[0]
-    assert barred.selection_category=='ambiguous' and 'excluded_region' in barred.exclusion_reason
+def test_boundary_exclusion_cannot_be_overridden_by_legacy_policy_or_manual_label():
+    source = table(border_touch=True, qc_flags='border_truncated',
+                   automatic_classification='accepted', manual_classification='accepted')
+    excluded = apply_selection(source, SelectionFilters(exclude_border=False)).iloc[0]
+    assert excluded.selection_category == 'rejected'
+    assert excluded.exclusion_reason == 'Excluded: Image Boundary Contact'
+    assert not excluded.included_in_measurement_statistics and not excluded.requires_manual_review
+    assert np.isnan(excluded.length_um) and np.isnan(excluded.mean_diameter_um)
 
 
 def test_unvalidated_noise_suggestion_is_auditable_and_human_can_override():
