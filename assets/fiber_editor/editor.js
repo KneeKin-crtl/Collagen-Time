@@ -49,7 +49,7 @@ function controls(){
   $('reference').setAttribute('aria-pressed',String(state?.mode==='reference'));
   $('mode-label').textContent=state?.mode==='reference'?'Independent reference mode · draw a human boundary; predictions stay unchanged':
     state?.mode==='outline'?'Outline mode · left-click adds boundary points':
-    state?.guided?'Guided review · click a different fiber to inspect it before deciding':
+    state?.guided?'Review mode · click a different fiber to inspect it before deciding':
     state?.clickMode==='toggle'?'Review mode · left-click toggles approval / right-click rejects':'Review mode · left-click approves / right-click rejects';
   $('diagnostic-panel').hidden=!state?.diagnostics;
 }
