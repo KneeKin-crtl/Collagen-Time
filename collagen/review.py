@@ -80,7 +80,7 @@ class ReviewSession:
         margin = baseline.parameters.get('boundary_margin_px', 0)
         if margin:
             parameters['boundary_margin_px'] = margin
-        if parameters['segmentation'].get('opening_radius') or parameters['segmentation'].get('closing_radius'):
+        if baseline.parameters.get('restored_boundary_pixels'):
             # The preserved boundary mask may change component IDs. Never reuse
             # decisions keyed to the previous morphology-only segmentation.
             parameters['preserve_boundary_components'] = True

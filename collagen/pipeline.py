@@ -59,6 +59,7 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
     regions_to_exclude = validate_regions(exclusion_regions, image.shape)
     segmenter = segmenter or ThresholdSegmenter()
     gray = preprocess(image, sigma)
+    restored_boundary_pixels = 0
     # Remember complete boundary components from before opening/closing.
     # Opening can erase a narrow connection to the edge or split the candidate.
     if isinstance(segmenter, ThresholdSegmenter) and (segmenter.opening_radius or segmenter.closing_radius):
@@ -68,7 +69,9 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
         edge_ids = np.unique(np.concatenate((raw_labels[:strip].ravel(), raw_labels[-strip:].ravel(),
                                              raw_labels[:, :strip].ravel(), raw_labels[:, -strip:].ravel())))
         protected = np.isin(raw_labels, edge_ids[edge_ids != 0])
-        mask = segmenter.apply_morphology(raw) | protected
+        processed = segmenter.apply_morphology(raw)
+        restored_boundary_pixels = int(np.count_nonzero(protected & ~processed))
+        mask = processed | protected
     else:
         mask = np.asarray(segmenter(gray))
     if mask.shape != gray.shape or mask.dtype != bool:
@@ -113,6 +116,7 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
     parameters = {
         'segmentation': segmentation_parameters(segmenter),
         'boundary_margin_px': boundary_margin_px,
+        'restored_boundary_pixels': restored_boundary_pixels,
         'sigma_px': float(sigma), 'min_area_px': int(min_area), 'endpoint_exclusion_px': float(exclusion_px),
         'exclusion_regions_xyxy': [list(r) for r in regions_to_exclude],
         'exclusion_policy': 'intersecting candidates retained and flagged; excluded from accepted statistics',

@@ -200,6 +200,7 @@ def test_boundary_component_is_retained_when_opening_removes_contact():
     result = analyze(image, 1, segmenter=segmenter)
     excluded_id = result.labels[20, 0]
     assert excluded_id > 0 and result.labels[20, 50] == excluded_id
+    assert result.parameters['restored_boundary_pixels'] > 0
     assert result.summary['boundary_excluded_count'] == result.summary['accepted_isolated_count'] == 1
     assert result.table.loc[result.table.fiber_id.eq(excluded_id), 'length_um'].isna().all()
 
