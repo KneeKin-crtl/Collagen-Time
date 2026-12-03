@@ -3,6 +3,7 @@ from contextlib import closing,suppress
 import csv
 import hashlib
 import json
+import re
 import sqlite3
 import time
 
@@ -47,7 +48,22 @@ def interactions(browser,url,root,output,network_latency_ms=0):
         }''')
         control.locator('..').get_by_role('button',name='Open',exact=True).click()
         expect(control).to_have_attribute('aria-expanded','true')
-        page.get_by_role('option',name=option,exact=True).click();idle()
+        page.get_by_role('option',name=option,exact=True).click()
+        expect(control).to_have_attribute('aria-expanded','false')
+        expect(control).to_have_value(option)
+
+    def save_reference(label, scope):
+        revision=page.get_by_text(re.compile(r'^Saved reference revision: \d+ ·'))
+        before=revision.inner_text().split(' ·',1)[0].rsplit(' ',1)[1]
+        scope.get_by_role('button',name=label,exact=True).click()
+        # The editor can already look idle before a form submit reaches Python.
+        # Wait for a new revision so the download button serves the saved JSON.
+        updated=page.get_by_text(re.compile(rf'^Saved reference revision: (?!{before} ·)\d+ ·'))
+        expect(updated).to_be_visible(timeout=30000)
+        old=page.get_by_text(re.compile(rf'^Saved reference revision: {before} ·'))
+        expect(old).to_have_count(0,timeout=30000)
+        saved();idle()
+
     def reference(name):
         with page.expect_download() as result:
             page.get_by_role('button',name='Download versioned reference JSON',exact=True).click()
@@ -78,13 +94,13 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     page.get_by_role('textbox',name='Acquisition group (leave blank if unknown)',exact=True).fill('synthetic-session-browser')
     page.get_by_role('textbox',name='Magnification metadata',exact=True).fill('40x (synthetic metadata only)')
     choose('Independent reference category','Valid measurable fiber')
-    page.get_by_role('button',name='Save selected detection category (not boundary truth)',exact=True).click();saved();idle()
+    save_reference('Save selected detection category (not boundary truth)', page)
     copied=reference('classification-only.json')
     assert len(copied['objects'])==1 and copied['objects'][0]['boundary_source']=='prediction_reference'
     prediction=copied['objects'][0]['original_prediction']
     assert prediction['fiber_id']==1 and prediction['original_row']['review_status']=='accepted'
     choose('Independent reference category','Non-fiber object')
-    page.get_by_role('button',name='Save selected detection category (not boundary truth)',exact=True).click();saved();idle()
+    save_reference('Save selected detection category (not boundary truth)', page)
     relabeled=reference('reclassified.json')
     assert relabeled['objects'][0]['category']=='non_fiber'
     assert relabeled['objects'][0]['original_prediction']==prediction
@@ -94,7 +110,7 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     page.get_by_role('spinbutton',name='Independent manual reference length (µm; optional)',exact=True).fill('30')
     page.get_by_role('spinbutton',name='Independent manual reference mean diameter (µm; optional)',exact=True).fill('5')
     page.get_by_role('textbox',name='Independent measurement source / ROI identifier',exact=True).fill('Analytical synthetic dimensions')
-    page.get_by_role('button',name='Configure independent reference outline',exact=True).click();saved();idle()
+    save_reference('Configure independent reference outline', page)
     expect(frame().locator('#reference')).to_be_enabled()
     frame().locator('#reference').click()
     expect(frame().locator('#mode-label')).to_contain_text('Independent reference mode')
@@ -107,7 +123,7 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     page.keyboard.press('a');page.keyboard.press('r')
     assert events()==before_events, 'Reference mode changed an operational decision.'
     click(700,360)
-    frame().get_by_role('button',name='Save reference boundary',exact=True).click();saved();idle()
+    save_reference('Save reference boundary', frame())
     expect(frame().locator('#mode-label')).to_contain_text('Review mode')
     drawn=reference('independent-reference.json')
     assert len(drawn['objects'])==2
