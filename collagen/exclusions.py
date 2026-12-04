@@ -18,7 +18,7 @@ def below_minimum_length(length_um, minimum_um):
 
 def automatic_exclusion_rows(table):
     excluded = boundary_rows(table)
-    for column in ('length_excluded', 'morphology_excluded'):
+    for column in ('length_excluded', 'morphology_excluded', 'verification_excluded'):
         if column in table:
             excluded |= table[column].fillna(False).astype(bool)
     return excluded

@@ -113,7 +113,12 @@ def editor_objects(table):
             continue
         boundary = bool(row.get('boundary_excluded', row.get('border_touch', False)))
         short = bool(row.get('length_excluded', False))
+        verification_excluded = bool(row.get('verification_excluded', False))
+        verification_reviewable = bool(row.get('verification_reviewable', False))
+        verification_reason = row.get('verification_reason', '').replace(';', ' · ')
         exclusion = BOUNDARY_REASON if boundary else LENGTH_REASON if short else None
+        if verification_excluded and not exclusion:
+            exclusion = verification_reason
         morphology = row.get('morphology_reason', '')
         measurements = []
         if morphology or exclusion:
@@ -126,7 +131,7 @@ def editor_objects(table):
         category=row.get('selection_category','accepted' if row['review_status']=='accepted' else 'ambiguous')
         automatic=row.get('automatic_category',category)
         manual=row.get('manual_classification')
-        hard = automatic in ('too_small','ambiguous')
+        hard = automatic in ('too_small','ambiguous') and not verification_reviewable
         # A superseded object has no editable visible mask. Remaining hard gates
         # cannot be waived by a color change; the explicit human label is saved.
         finite=np.isfinite([row.get('length_um',np.nan),row.get('mean_diameter_um',np.nan)]).all()
@@ -141,6 +146,8 @@ def editor_objects(table):
             saved_event=int(saved_event) if saved_event is not None and np.isfinite(saved_event) else 0
         except (TypeError,ValueError):
             saved_event=0
+        verification = {name: float(row['verification_' + name]) if pd.notna(row.get('verification_' + name)) else None
+                        for name in ('confidence', 'contrast', 'evidence')}
         objects.append(dict(fiber_id=int(row['fiber_id']), accepted=row['review_status']=='accepted',
                             approved=bool(approved),
                             length_excluded=short,
@@ -148,7 +155,12 @@ def editor_objects(table):
                             morphology_reason=morphology,
                             shape_details=' · '.join(measurements),
                             locked_exclusion=exclusion,
-                            guided_eligible=not exclusion and automatic == 'accepted',
+                            verification_excluded=verification_excluded,
+                            verification_reviewable=verification_reviewable,
+                            verification_status=row.get('verification_status', 'disabled'),
+                            verification_reason=verification_reason,
+                            verification=verification,
+                            guided_eligible=not exclusion and (automatic == 'accepted' or verification_reviewable),
                             measurable=bool(finite and not hard),
                             length_um=float(row['length_um']) if pd.notna(row.get('length_um')) and np.isfinite(row['length_um']) else None,
                             mean_diameter_um=float(row['mean_diameter_um']) if pd.notna(row.get('mean_diameter_um')) and np.isfinite(row['mean_diameter_um']) else None,

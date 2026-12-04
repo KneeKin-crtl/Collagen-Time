@@ -8,7 +8,8 @@ from collagen.pipeline import analyze_pixels, calibrate_analysis, ensure_annotat
 from collagen.segmentation import ThresholdSegmenter
 from collagen.exclusions import (MINIMUM_FIBER_LENGTH_NM, automatic_exclusion_rows,
                                  suggest_scale_bar_region, validate_regions)
-from collagen.export import boundary_exclusion_log, csv_bytes, length_exclusion_log, morphology_log, result_archive
+from collagen.export import (boundary_exclusion_log, csv_bytes, length_exclusion_log,
+                             morphology_log, result_archive, verification_log)
 from collagen.morphology import DEFAULTS as MORPHOLOGY_DEFAULTS
 from collagen.validation import comparison_report
 from collagen.workbook import import_workbook, workbook_summary, image_manifest
@@ -17,6 +18,7 @@ from collagen.visualization import count_overlay, display_rgb
 from collagen.review_ui import reviewed_results
 from collagen.selection import SelectionFilters
 from collagen.ui import laboratory_header, empty_workspace, measurement_table
+from collagen.verification import VerificationSettings
 
 
 @st.cache_data(show_spinner=False, max_entries=2)
@@ -39,7 +41,7 @@ st.set_page_config(page_title='Collagen Fiber Analyzer', page_icon=str(asset_pat
 laboratory_header()
 with st.container(key='scientific-note'):
     st.caption('Conventional segmentation with optional feedback-trained object classification. Distance-transform width is approximate. Scientific accuracy on real microscopy images has not been established.')
-st.caption('Use originals. Press Analyze image to apply processing settings. Minimum fiber length updates the current results live.')
+st.caption('Use originals. Press Analyze image to apply processing settings. Length, morphology, and original image verification settings update the current results live.')
 with st.container(key='image-upload'):
     st.markdown('<div class="lab-kicker">Image input</div>', unsafe_allow_html=True)
     upload = st.file_uploader('Microscopy image (single plane)', type=['tif', 'tiff', 'png', 'jpg', 'jpeg'])
@@ -76,6 +78,33 @@ with st.sidebar:
         exclude_boundary = st.checkbox('Automatic image-border exclusion', True, key='exclude_boundary',
                                        help='When disabled, visible traces at the edge may have partial lengths.')
         st.caption('Shape defaults are starting values for tuning. Shape and length changes apply to the current image.')
+    with st.expander('Original Image Verification', expanded=False):
+        defaults = VerificationSettings()
+        reset = {'verification_' + key: value for key, value in defaults.parameters().items()}
+        reset['verification_hide_excluded'] = False
+        st.button('Reset verification defaults', on_click=st.session_state.update, args=(reset,))
+        verification_values = dict(
+            enabled=st.checkbox('Enable original image verification', defaults.enabled, key='verification_enabled'),
+            polarity=st.selectbox('Expected contrast polarity', ['auto', 'dark', 'bright'],
+                                  format_func={'auto': 'Match thresholding', 'dark': 'Dark fibers',
+                                               'bright': 'Bright fibers'}.get, key='verification_polarity'),
+            minimum_local_contrast=st.slider('Minimum local contrast', 0., 1., defaults.minimum_local_contrast,
+                                             .005, key='verification_minimum_local_contrast'),
+            minimum_centerline_evidence=st.slider('Minimum centerline evidence', 0., 1.,
+                                                   defaults.minimum_centerline_evidence, .05,
+                                                   key='verification_minimum_centerline_evidence'),
+            minimum_confidence=st.slider('Minimum fiber confidence score', 0., 100., defaults.minimum_confidence,
+                                         1., key='verification_minimum_confidence'),
+            exclusion_confidence=st.slider('Exclude below confidence score', 0., 100., defaults.exclusion_confidence,
+                                           1., key='verification_exclusion_confidence'),
+            exclude_halos=st.checkbox('Enable optical halo exclusion', defaults.exclude_halos,
+                                       key='verification_exclude_halos'),
+            exclude_duplicates=st.checkbox('Enable duplicate fiber exclusion', defaults.exclude_duplicates,
+                                            key='verification_exclude_duplicates'),
+            neighbor_sensitivity=st.slider('Neighboring fiber verification sensitivity', 0., 1.,
+                                           defaults.neighbor_sensitivity, .05, key='verification_neighbor_sensitivity'))
+        hide_auto_exclusions = st.checkbox('Hide automatically excluded detections', key='verification_hide_excluded')
+        st.caption('Confidence is a 0–100 quality score. The exclusion score must be at or below the high-confidence score. The current image is reevaluated when these settings change.')
     st.caption('Configure the original image, then submit analysis.')
     with st.form('analysis_controls'):
         with st.expander('Image Calibration', expanded=True):
@@ -165,11 +194,13 @@ request = st.session_state.get('request')
 if request is not None and image is not None and request['image_key'] == image_key:
     try:
         settings = {**request['settings'], 'exclude_boundary': exclude_boundary}
+        verification = VerificationSettings(**verification_values)
         baseline_request = dict(image_key=image_key, calibration=request['calibration'], settings=settings)
         if st.session_state.get('_baseline_request') != baseline_request:
             with st.spinner('Analyzing image…'):
                 pixels = cached_pixels(data, upload.name, settings)
-                st.session_state['_baseline'] = calibrate_analysis(pixels, request['calibration'], render=False)
+                st.session_state['_baseline'] = calibrate_analysis(pixels, request['calibration'],
+                                                                   render=False, verification=verification)
                 st.session_state['_baseline_request'] = baseline_request
         result = st.session_state['_baseline']
         result.parameters.update(source_sha256=hashlib.sha256(data).hexdigest(),
@@ -177,11 +208,13 @@ if request is not None and image is not None and request['image_key'] == image_k
                                  scale_bar_review=request['scale_bar_review'])
         if minimum_length_nm is None:
             raise ValueError('Enter a nonnegative minimum fiber length in nm.')
-        selection = {**request.get('selection_filters', {}), **shape_settings, 'min_length_um': minimum_length_nm / 1000}
+        selection = {**request.get('selection_filters', {}), **shape_settings,
+                     'min_length_um': minimum_length_nm / 1000, 'verification': verification}
         filters = SelectionFilters(**selection)
         if filters.research_range_enabled and filters.min_diameter_nm / (request['calibration']*1000) < filters.min_width_px:
             st.warning('Part of the selected diameter range is below your configured reliable mean width in pixels. These dimensions may be unresolved; a range filter cannot establish measurement accuracy.')
-        result = reviewed_results(result, upload.name, hashlib.sha256(data).hexdigest(), filters=filters)
+        result = reviewed_results(result, upload.name, hashlib.sha256(data).hexdigest(), filters=filters,
+                                  hide_auto_exclusions=hide_auto_exclusions)
         details = st.expander('View Detailed Fiber Analysis', expanded=False,
                               key='fiber_details', on_change='rerun')
         if details.open:
@@ -214,6 +247,14 @@ if request is not None and image is not None and request['image_key'] == image_k
                     st.dataframe(shape_log, hide_index=True)
                     st.download_button('Download morphology quality log', csv_bytes(shape_log),
                                        'morphology_exclusions.csv', 'text/csv')
+            verification_details = st.expander('Original image verification audit', key='verification-audit',
+                                               on_change='rerun')
+            if verification_details.open:
+                with verification_details:
+                    audit = verification_log(result)
+                    st.dataframe(audit, hide_index=True)
+                    st.download_button('Download original image verification log', csv_bytes(audit),
+                                       'original_image_verification.csv', 'text/csv')
             if 'included_in_measurement_statistics' in result.table:
                 st.download_button('Download measurable accepted fibers CSV',
                                    csv_bytes(result.table[result.table.included_in_measurement_statistics.astype(bool)]),

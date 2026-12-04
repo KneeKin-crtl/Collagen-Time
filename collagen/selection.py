@@ -1,5 +1,5 @@
 """Calibrated selection policy over retained measurements; never edits geometry."""
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 import json
 from numbers import Real
 
@@ -8,6 +8,7 @@ import pandas as pd
 
 from .morphology import DEFAULTS, exclusion_reasons
 from .exclusions import BOUNDARY_REASON, MINIMUM_FIBER_LENGTH_NM, below_minimum_length, boundary_rows
+from .verification import VerificationSettings, verification_counts, verify_candidates, with_evidence
 
 
 CATEGORIES = ('accepted', 'rejected', 'out_of_range', 'too_small', 'ambiguous', 'noise')
@@ -28,8 +29,13 @@ class SelectionFilters:
     min_length_to_width: float = DEFAULTS['min_length_to_width']
     exclude_dots: bool = DEFAULTS['exclude_dots']
     exclude_nonfibrous: bool = DEFAULTS['exclude_nonfibrous']
+    verification: VerificationSettings = field(default_factory=VerificationSettings)
 
     def __post_init__(self):
+        if isinstance(self.verification, dict):
+            object.__setattr__(self, 'verification', VerificationSettings(**self.verification))
+        if not isinstance(self.verification, VerificationSettings):
+            raise ValueError('Use validated original image verification settings.')
         if not isinstance(self.research_range_enabled,bool) or not isinstance(self.exclude_border,bool):
             raise ValueError('Range and border options must be true or false.')
         for name in ('min_diameter_nm', 'max_diameter_nm', 'min_length_um', 'min_area_um2', 'min_width_px',
@@ -126,6 +132,17 @@ def apply_selection(table, filters):
         morphology = exclusion_reasons(row, settings) if not boundary else []
         if morphology and not row['length_excluded']:
             category, reasons = 'noise', [*reasons, *morphology]
+        verification_status = row.get('verification_status') if filters.verification.enabled else 'disabled'
+        verification_excluded = verification_status == 'low'
+        verification_reviewable = verification_status == 'intermediate' and category == 'accepted'
+        if verification_excluded:
+            evidence_reasons = row['verification_reason'].split(';')
+            hard.extend(evidence_reasons)
+            reasons.extend(evidence_reasons)
+            if not row['length_excluded']:
+                category = 'noise'
+        elif verification_reviewable:
+            category, reasons = 'ambiguous', row['verification_reason'].split(';')
         automatic_category, automatic_reasons = category, reasons.copy()
         manual = row.get('manual_classification')
         override = ''
@@ -134,8 +151,11 @@ def apply_selection(table, filters):
         elif manual == 'accepted' and not hard:
             category, reasons = 'accepted', []
             if automatic_category != 'accepted':
-                override = 'manual_override_morphology' if morphology else 'manual_override_' + automatic_category
-        if row['length_excluded']:
+                if verification_reviewable:
+                    override = 'manual_override_original_verification'
+                else:
+                    override = 'manual_override_morphology' if morphology else 'manual_override_' + automatic_category
+        if row['length_excluded'] or verification_excluded:
             category, reasons = automatic_category, automatic_reasons
         if boundary:
             category = automatic_category = 'rejected'
@@ -150,23 +170,28 @@ def apply_selection(table, filters):
                           morphology_reason=';'.join(morphology),
                           morphology_excluded=bool(morphology and not accepted),
                           morphology_override_available=bool(morphology and not hard),
+                          verification_excluded=verification_excluded, verification_reviewable=verification_reviewable,
+                          verification_pending=verification_reviewable and manual is None,
                           automatic_exclusion_reason=';'.join(automatic_reasons),
                           exclusion_reason=';'.join(reasons), quality_flags=';'.join(dict.fromkeys(quality)),
                           selection_override=override, area_um2=float(area), mean_width_px=float(width),
                           mean_diameter_nm=float(diameter * 1000),
                           diameter_sd_nm=float(row['diameter_sd_um'] * 1000),
-                          filter_thresholds=payload, requires_manual_review=requires_review and not (boundary or row['length_excluded']),
+                          filter_thresholds=payload, requires_manual_review=requires_review and not
+                          (boundary or row['length_excluded'] or verification_excluded),
                           classification='accepted' if accepted else 'rejected',
                           review_status='accepted' if accepted else 'review_required',
                           included_in_measurement_statistics=accepted,
                           measurement_status='unavailable' if not finite else 'partial_or_flagged'
                           if hard or row.get('border_touch', False) else 'measurable'))
-    for name in ('morphology_reason', 'morphology_excluded', 'morphology_override_available', 'selection_category', 'automatic_category', 'automatic_exclusion_reason', 'exclusion_reason',
+    boolean = ('morphology_excluded', 'morphology_override_available', 'requires_manual_review',
+               'included_in_measurement_statistics', 'verification_excluded', 'verification_reviewable', 'verification_pending')
+    for name in ('morphology_reason', 'selection_category', 'automatic_category', 'automatic_exclusion_reason', 'exclusion_reason',
                  'quality_flags', 'selection_override', 'area_um2', 'mean_width_px', 'mean_diameter_nm',
-                 'diameter_sd_nm', 'filter_thresholds', 'requires_manual_review', 'classification',
-                 'review_status', 'included_in_measurement_statistics', 'measurement_status'):
+                 'diameter_sd_nm', 'filter_thresholds', 'classification',
+                 'review_status', 'measurement_status', *boolean):
         result[name] = pd.Series([row[name] for row in extra], index=result.index,
-                                 dtype=bool if name in ('morphology_excluded', 'morphology_override_available', 'requires_manual_review', 'included_in_measurement_statistics') else None)
+                                 dtype=bool if name in boolean else None)
     return result
 
 
@@ -178,6 +203,11 @@ def select_baseline(baseline, filters):
     table['manual_classification']=None
     table['decision_source']='baseline'
     table['model_version']='baseline'
+    settings = filters.verification
+    if baseline.parameters.get('verification_settings') != settings.parameters():
+        evidence = verify_candidates(baseline.original, baseline.labels, table, baseline.centerlines, settings,
+                                     bright=baseline.parameters['segmentation'].get('bright', False))
+        table = with_evidence(table, evidence)
     table=apply_selection(table,filters)
     selected=table[table.included_in_measurement_statistics]
     summary={**baseline.summary,'accepted_count':len(selected),'accepted_measurement_count':len(selected),
@@ -185,9 +215,10 @@ def select_baseline(baseline, filters):
              'accepted_pending_measurement_count':0,'review_required_count':len(table)-len(selected),
              'length_excluded_count':int(table.length_excluded.sum()),
              'morphology_excluded_count':int(table.morphology_excluded.sum()),
+             **verification_counts(table),
              'manual_reviewed_count':0,'accepted_mean_length_um':float(selected.length_um.mean()),
              'accepted_mean_diameter_um':float(selected.mean_diameter_um.mean()),
              'selection_categories':{category:int(table.selection_category.eq(category).sum()) for category in CATEGORIES}}
     return replace(baseline,table=table,summary=summary,annotated=None,id_labels=None,
                    parameters={**baseline.parameters, 'minimum_fiber_length_nm':filters.min_length_um * 1000,
-                               'selection_filters':filters.parameters()})
+                               'verification_settings':settings.parameters(), 'selection_filters':filters.parameters()})

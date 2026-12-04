@@ -86,6 +86,10 @@ def synthetic_png(path, variant=False, high_ids=False, crossing=False):
     for y0,y1,x0,x1 in bars:
         for y in range(y0,y1):
             rows[y][x0:x1] = bytes([200]) * (x1-x0)
+    if not (crossing or high_ids):
+        # The manual outline fixture has a visible raw trace below Otsu's cutoff.
+        for y in range(120,136):
+            rows[y][220:281] = bytes([91])*61
     if variant:
         rows[-1][-1]=80-int(variant)  # Different identity without adding a bright object.
     def chunk(kind, data):

@@ -80,8 +80,10 @@ blue highlight is temporary, follows zoom/scroll, and is never exported. It clea
 when the queue is complete or Outline mode is entered. Turn Guided review off for
 the earlier free-form inspection workflow. See [active fiber review](docs/active-fiber-review.md).
 The selected ID and decision appear above the images, and the Accept/Reject
-buttons name their target ID. A temporary dashed box marks that object's bounds
-in free-form mode without changing exported images. Clicking background clears the toolbar target.
+buttons name their target ID. The analysis pane shows the selected mask and
+trace, and the original pane marks the same source coordinates. **Show segmentation
+overlay** switches the analysis pane to source pixels for inspection. Clicking
+background in the analysis pane clears the toolbar target.
 See [approval highlights and click diagnostics](docs/approval-highlights.md) for
 the saved-state policy, measurement distinction and optional event trace.
 
@@ -94,6 +96,12 @@ image as soon as you change it. Values below 200 nm are supported. Set it to
 **Fiber Morphology and Exclusion Criteria** adds adjustable mask-shape screening
 and preserves coherent curved traces. The QC archive records shape exclusions
 and manual overrides in `morphology_exclusions.csv`.
+**Original Image Verification** screens the original local intensity profile along
+each detected trace. High-confidence candidates continue through the existing
+eligibility checks, intermediate candidates go to manual review, and low-confidence
+candidates appear in red and stay out of the measurement results. Settings apply
+live, and the QC archive records per-ID evidence and reasons.
+[Original image verification settings and validation](docs/original-image-verification.md)
 The three-pixel default mean-width screen is configurable and does not establish
 optical resolution. All detections, raw measurements and QC flags remain available.
 See [selection, review controls and performance](docs/fiber-selection.md) and
@@ -140,8 +148,8 @@ instance masks, measurements and CSV fields are unchanged by labeling.
 Endpoints are JSON lists of `[x, y]` pixel coordinates. Missing measurements are
 empty CSV fields. The full CSV preserves original decisions, QC flags, manual/model
 provenance and measurement eligibility. A separate accepted-measurements CSV contains
-only measurable accepted fibers. Masks excluded by boundary contact or minimum
-length are recorded in separate QC logs. A green counting decision does not
+only measurable accepted fibers. The QC archive includes separate logs for boundary,
+length, morphology and original-image verification. A green counting decision does not
 establish biological correctness or measurement accuracy.
 
 ## Modules
@@ -153,6 +161,7 @@ establish biological correctness or measurement accuracy.
 - `geometry`: skeleton graph, physical length, approximate width
 - `quality`: acceptance and exclusion flags
 - `exclusions`: validated original-pixel rectangles and scale-panel proposals
+- `verification`: original-image contrast, centerline support, and neighboring-ridge checks
 - `visualization`: IDs and centerlines
 - `id_labels`: display-only accepted ID selection, callout placement and compositing
 - `export`: CSV and complete QC archive

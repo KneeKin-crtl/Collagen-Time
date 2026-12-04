@@ -10,9 +10,10 @@ from .geometry import measure
 from .morphology import DEFAULTS, FIELDS, exclusion_reasons, shape_features
 from .quality import classify, counted_candidates
 from .visualization import annotate
-from .exclusions import (MINIMUM_FIBER_LENGTH_NM, below_minimum_length, boundary_metadata,
+from .exclusions import (MINIMUM_FIBER_LENGTH_NM, automatic_exclusion_rows, below_minimum_length, boundary_metadata,
                          boundary_rows, overlap_pixels, validate_regions)
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
+from .verification import VerificationSettings, verification_counts, verify_candidates, with_evidence
 
 COLUMNS = ["image_id", "fiber_id", "calibration_um_per_px", "area_px", "length_um", "mean_diameter_um", "diameter_sd_um", "diameter_samples", "endpoints", "border_touch", "boundary_excluded", "boundary_distance_px", "boundary_sides", "crossing_merge", "review_status", "qc_flags", "diameter_method", "excluded_region", "exclusion_overlap_px", *FIELDS]
 DISTANCE_FIELDS = ['length', 'mean_diameter', 'diameter_sd']
@@ -132,8 +133,8 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
                          pd.DataFrame(rows, columns=PIXEL_COLUMNS), parameters, centerlines, diameter_points)
 
 
-def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMUM_FIBER_LENGTH_NM):
-    """Convert distances only; do not rerun segmentation or alter pixel geometry."""
+def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMUM_FIBER_LENGTH_NM, verification=None):
+    """Calibrate lengths and apply eligibility checks to retained geometry."""
     if calibration is None or not np.isfinite(calibration) or calibration <= 0:
         raise ValueError('Enter a verified, finite, positive calibration in µm/pixel.')
     if (isinstance(min_length_nm, bool) or not isinstance(min_length_nm, Real)
@@ -150,7 +151,15 @@ def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMU
     table['morphology_reason'] = [';'.join(exclusion_reasons(row, DEFAULTS)) if not row['boundary_excluded'] else ''
                                   for row in table.to_dict('records')]
     table['morphology_excluded'] = table.morphology_reason.ne('')
-    table.loc[table.length_excluded | table.morphology_excluded, 'review_status'] = 'review_required'
+    verification = verification if verification is not None else VerificationSettings()
+    centerlines = getattr(pixels, 'centerlines', {})
+    evidence = verify_candidates(pixels.original, pixels.labels, table, centerlines, verification,
+                                 bright=pixels.parameters['segmentation'].get('bright', False))
+    table = with_evidence(table, evidence)
+    table['verification_excluded'] = table.verification_status.eq('low')
+    excluded = automatic_exclusion_rows(table)
+    table['verification_pending'] = table.verification_status.eq('intermediate') & table.review_status.eq('accepted') & ~excluded
+    table.loc[excluded | table.verification_pending, 'review_status'] = 'review_required'
     accepted = table[counted_candidates(table)]
     summary = {'candidate_count': len(table), 'accepted_isolated_count': len(accepted),
                'review_required_count': len(table) - len(accepted),
@@ -158,19 +167,24 @@ def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMU
                'morphology_excluded_count': int(table.morphology_excluded.sum()),
                'boundary_excluded_count': int(boundary_rows(table).sum()),
                'excluded_region_count': int(table.excluded_region.sum()),
+               **verification_counts(table),
                'accepted_mean_length_um': float(accepted.length_um.mean()),
                'accepted_mean_diameter_um': float(accepted.mean_diameter_um.mean())}
     parameters = {**pixels.parameters, 'calibration_um_per_px': float(calibration),
-                  'minimum_fiber_length_nm': float(min_length_nm)}
+                  'minimum_fiber_length_nm': float(min_length_nm), 'verification_settings': verification.parameters()}
     id_labels = fiber_id_layout(pixels.labels, table) if render else None
     annotated = None
     if render:
         from .visualization import EXCLUDED_COLOR
         annotated = pixels.annotated.copy()
-        annotated[np.isin(pixels.labels, table.loc[table.length_excluded | table.morphology_excluded, 'fiber_id'])] = EXCLUDED_COLOR
+        annotated[np.isin(pixels.labels, table.loc[excluded, 'fiber_id'])] = EXCLUDED_COLOR
+        for fiber_id in table.loc[table.verification_pending, 'fiber_id']:
+            yx = centerlines.get(fiber_id)
+            if yx is not None:
+                annotated[yx[:, 0], yx[:, 1]] = EXCLUDED_COLOR
         annotated = composite_id_layer(annotated, fiber_id_layer(pixels.labels, id_labels))
     return Analysis(pixels.original, pixels.mask, pixels.labels, annotated, table, summary, parameters,
-                    centerlines=getattr(pixels,'centerlines',{}), id_labels=id_labels,
+                    centerlines=centerlines, id_labels=id_labels,
                     diameter_points=getattr(pixels, 'diameter_points', {}))
 
 
@@ -187,9 +201,10 @@ def ensure_annotation(result):
 
 
 def analyze(image, calibration, image_id="image", segmenter=None, sigma=0.0, min_area=20,
-            exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0, *, min_length_nm=MINIMUM_FIBER_LENGTH_NM, exclude_boundary=True):
+            exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0, *, min_length_nm=MINIMUM_FIBER_LENGTH_NM,
+            exclude_boundary=True, verification=None):
     if calibration is None or not np.isfinite(calibration) or calibration <= 0:
         raise ValueError('Enter a verified, finite, positive calibration in µm/pixel.')
     return calibrate_analysis(analyze_pixels(image, image_id, segmenter, sigma, min_area,
                                            exclusion_px, exclusion_regions, boundary_margin_px, exclude_boundary=exclude_boundary), calibration,
-                              min_length_nm=min_length_nm)
+                              min_length_nm=min_length_nm, verification=verification)

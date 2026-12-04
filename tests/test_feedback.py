@@ -14,6 +14,7 @@ from collagen.geometry import measure
 from collagen.editor import editor_objects
 from collagen.pipeline import analyze
 from collagen.review import ReviewSession, polygon_mask
+from collagen.verification import VerificationSettings
 from collagen.visualization import count_overlay
 
 
@@ -163,7 +164,10 @@ def test_accept_ambiguous_and_border_objects_keeps_measurements_honest(tmp_path)
 
 
 def test_add_missed_fiber_measures_exact_outline_and_undo_restores_labels(tmp_path):
-    r=session(tmp_path,np.zeros((100,160),np.uint8))
+    image = np.full((100, 160), 80, np.uint8)
+    image[30:41, 20:121] = 95
+    r = session(tmp_path, image, segmenter=lambda pixels: np.zeros_like(pixels, dtype=bool),
+                verification=VerificationSettings(polarity='bright'))
     points=[[20,30],[120,30],[120,40],[20,40]]
     fiber_id=r.add_outline(points,'training')
     r.refresh()

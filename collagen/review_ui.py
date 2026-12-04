@@ -29,7 +29,7 @@ def visible_review_objects(table, view_mode, guided=True):
     return [obj for obj in editor_objects(table)
             if not obj['locked_exclusion'] and (not guided or obj['guided_eligible'])
             and (view_mode == 'all'
-                 or (view_mode == 'hide_auto' and (obj['accepted'] or obj['manual'] is not None))
+                 or (view_mode == 'hide_auto' and (obj['accepted'] or obj['verification_reviewable'] or obj['manual'] is not None))
                  or (view_mode == 'review' and obj['needs_review']))]
 
 
@@ -73,7 +73,7 @@ def comparison_editor(result, review=None, image_name='', **kwargs):
                         fiber_id_labels=result.id_labels, **kwargs)
 
 
-def reviewed_results(baseline, image_name, source_sha, filters=None):
+def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_auto_exclusions=False):
     try:
         cached = st.session_state.get('_active_review')
         store = (cached.store if cached is not None and cached.store.directory == feedback_directory()
@@ -95,6 +95,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
         with st.expander('Analysis summary details'):
             st.json(baseline.summary)
         comparison_editor(baseline, image_name=image_name, review_enabled=False, key='baseline-comparison', default=None,
+                          hide_auto_exclusions=hide_auto_exclusions,
                           message='Baseline results; saved manual review is unavailable.')
         return baseline
 
@@ -142,6 +143,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
     event = comparison_editor(result, review=review, context=review.context,
                          client_key=st.session_state[client_key], policy_key=policy_key,
                          geometry_key=str(review._mask_signature),
+                         hide_auto_exclusions=hide_auto_exclusions,
                          selection_request=st.session_state.get(selection_key),
                          **reference_payload(review),
                          ack_token=st.session_state.get(ack_key),
@@ -196,7 +198,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
             # Preview the quality gate without another image/geometry build.
             if selected and event.get('action') == 'accept':
                 row = result.table.loc[result.table.fiber_id.eq(selected)].iloc[0]
-                if row.get('automatic_category') in ('too_small','ambiguous'):
+                if row.get('automatic_category') in ('too_small','ambiguous') and not row.verification_reviewable:
                     message = f'Human label saved for fiber {selected}; not included in measurements. ' + approval_block_details(row)['message']
             st.session_state[notice_key] = dict(level='success', text=message)
         except (ValueError, sqlite3.Error, OSError) as error:
@@ -208,6 +210,8 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
     st.caption(f"Automatically excluded below minimum fiber length: {result.summary['length_excluded_count']}")
     st.caption(f"Automatically excluded by morphology: {result.summary['morphology_excluded_count']}")
     st.caption(f"Automatically excluded for image boundary contact: {result.summary['boundary_excluded_count']}")
+    st.caption(f"Original image verification · {result.summary['verification_excluded_count']} automatically excluded · "
+               f"{result.summary['verification_pending_count']} awaiting review")
     st.caption(f"Green: {result.summary['review_approved_count']} approved masks · Measured fibers: {result.summary['accepted_measurement_count']}. Green approval and measurement eligibility are separate. CSV review_approved records the highlight; included_in_measurement_statistics records numerical inclusion. Detections and raw measurements are retained.")
     st.caption('Black ID labels identify only measurable accepted fibers and match fiber_id in the CSV opened in Excel. Zoom for dense areas, or hide IDs to inspect boundaries. Click the colored fiber itself to change its review decision.')
     if result.summary.get('manual_accepted_but_ineligible_count',0):
@@ -227,6 +231,8 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
             selected_row = result.table.loc[result.table.fiber_id.eq(selected)].iloc[0]
             if selected_row.get('morphology_excluded'):
                 st.caption('Mark accepted records a morphology override. Measurement eligibility still requires usable geometry and the other configured gates.')
+            if selected_row.verification_reviewable and selected_row.verification_pending:
+                st.caption('Compare the original pixels and the detected trace before marking this fiber accepted.')
         columns = st.columns(4)
         accept = columns[0].button('Mark accepted', disabled=selected is None)
         reject = columns[1].button('Mark rejected', disabled=selected is None)
@@ -251,7 +257,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
                 if accept and changed:
                     row=result.table.loc[result.table.fiber_id.eq(selected)].iloc[0]
                     blocked=approval_block_details(row)
-                    if blocked['message']:
+                    if blocked['message'] and not row.verification_reviewable:
                         message=f'Human label saved for fiber {selected}; not included in measurements. '+blocked['message']
                 st.session_state[notice_key] = dict(level='success', text=message)
             except (ValueError, sqlite3.Error, OSError) as error:

@@ -24,6 +24,7 @@ from .references import new_reference, validate_reference, split_groups, assign_
 from .scientific_metrics import evaluate_instances, compare_methods
 from .segmentation import ThresholdSegmenter
 from .selection import SelectionFilters, select_baseline, apply_selection
+from .verification import verification_counts
 from .grouping import image_group_components
 from .visualization import display_rgb, count_overlay
 
@@ -130,8 +131,8 @@ def automatic_analysis(image, doc, profile):
     if calibration is None:
         if profile.get('classifier_checkpoint'):raise ValueError('Verified per-image calibration is required for classifier eligibility comparison.')
         return pixels
-    analysis=calibrate_analysis(pixels,calibration,render=False)
     filters=SelectionFilters(**profile.get('selection_filters',{}))
+    analysis=calibrate_analysis(pixels,calibration,render=False,verification=filters.verification)
     if not profile.get('classifier_checkpoint'):return select_baseline(analysis,filters)
     checkpoint=read_checkpoint(profile['classifier_checkpoint'])
     from .learning import object_features,predict
@@ -149,7 +150,8 @@ def automatic_analysis(image, doc, profile):
     summary={**analysis.summary,'accepted_count':len(selected),'accepted_measurement_count':len(selected),
              'accepted_isolated_count':int((~selected.border_touch.astype(bool)).sum()),
              'length_excluded_count':int(table.length_excluded.sum()),
-             'morphology_excluded_count':int(table.morphology_excluded.sum()),'review_required_count':len(table)-len(selected)}
+             'morphology_excluded_count':int(table.morphology_excluded.sum()),'review_required_count':len(table)-len(selected),
+             **verification_counts(table)}
     return replace(analysis,table=table,summary=summary,annotated=None,id_labels=None,parameters={**analysis.parameters,
         'selection_filters':filters.parameters(), 'minimum_fiber_length_nm':filters.min_length_um * 1000,
         'model_id':checkpoint['model_id'],

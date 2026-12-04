@@ -11,7 +11,7 @@ create different instances, as before.
 
 Open **Fiber selection and measurement eligibility** in the analysis controls,
 then select **Analyze image** to apply the submitted settings. **Minimum Fiber
-Length (nm)** sits outside that form and updates current calibrated results live.
+Length (nm)** and **Original Image Verification** update the current results live.
 
 | Setting | Initial value | Meaning |
 | --- | --- | --- |
@@ -53,15 +53,15 @@ manual perpendicular edge-to-edge width; real-image validation is still required
 | Rejected | Human rejection or automatic image boundary exclusion |
 | Out of Range | Measurable candidate outside the enabled research diameter range |
 | Too Small to Measure | Fails a configured length, area or mean-width screen |
-| Ambiguous | Missing/uncertain geometry, a crossing/merge or an excluded region |
-| Noise | Existing classifier's non-fiber suggestion; explicitly flagged as unvalidated |
+| Ambiguous | Intermediate original-image evidence, uncertain geometry, a crossing/merge or an excluded region |
+| Noise | Low original-image confidence, morphology exclusion or an unvalidated classifier suggestion |
 
-The conventional baseline cannot reliably distinguish every artifact from every
-real fiber. Uncertain detections remain ambiguous; smooth fused fibers may escape
-automatic flags. Review accepted objects too. No new segmentation model, training
-method or confidence score is introduced by this feature.
+Original image verification uses a heuristic 0–100 quality score. Intermediate
+evidence stays available for manual verification. Low confidence locks the
+candidate out of measurement eligibility while the verification gate applies.
+[Original image verification settings and audit](original-image-verification.md)
 
-Guided review queues candidates that pass automatic screening. Free-form
+Guided review queues eligible and original-image verification candidates. Free-form
 inspection still supports crossing review, outline repair, and human overrides
 of research-range or classifier suggestions. It does
 not bypass configured minimum-size/reliability gates, excluded regions or missing
@@ -98,7 +98,8 @@ crossing policy. The “exclude” option removes them from the review-only view
 - Undo/Ctrl+Z and Redo/Ctrl+Y (also Ctrl+Shift+Z) preserve append-only history and
   restore the same IDs and masks. A fresh correction invalidates the redo branch.
 - **Hide automatic exclusions** and **Only requiring manual review** change only
-  visibility. QC exports retain the detections and separate boundary and length exclusion logs.
+  visibility. QC exports retain the detections and separate boundary, length,
+  morphology and original-image verification logs.
 - Progress reports reviewed/total detections, detections shown and selected measurable
   fibers. Only eligible measured fibers have numeric callouts matching exported `fiber_id` values.
   Green review approval is exported separately as `review_approved` and does not
