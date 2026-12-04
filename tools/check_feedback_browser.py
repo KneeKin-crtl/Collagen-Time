@@ -64,6 +64,37 @@ def new_analysis_page(browser, network_latency_ms=0):
     return page
 
 
+def choose_streamlit_option(page, label, option):
+    """Finish expander animation and scrolling before opening the menu."""
+    control = page.get_by_role('combobox', name=label, exact=True)
+    control.scroll_into_view_if_needed()
+    control.evaluate('''async element => {
+        const expander = element.closest('details');
+        if (expander) {
+            const animations = expander.getAnimations({subtree:true})
+                .filter(animation => animation.effect.getComputedTiming().iterations !== Infinity);
+            await Promise.all(animations.map(animation => animation.finished.catch(() => {})));
+        }
+        await new Promise(resolve => {
+            let previous = '', stable = 0;
+            const measure = () => {
+                const {x, y, width, height} = element.getBoundingClientRect();
+                const position = [x, y, width, height].join(',');
+                stable = position === previous ? stable + 1 : 0;
+                previous = position;
+                if (stable >= 4) resolve();
+                else requestAnimationFrame(measure);
+            };
+            requestAnimationFrame(measure);
+        });
+    }''')
+    control.locator('..').get_by_role('button', name='Open', exact=True).click()
+    expect(control).to_have_attribute('aria-expanded', 'true')
+    page.get_by_role('option', name=option, exact=True).click()
+    expect(control).to_have_attribute('aria-expanded', 'false')
+    expect(control).to_have_value(option)
+
+
 def synthetic_png(path, variant=False, high_ids=False, crossing=False):
     # Mid-gray microscopy-like background makes plain black ID glyphs visible.
     # Larger than either result column: exercise fit-to-width and source mapping.

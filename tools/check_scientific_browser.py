@@ -35,23 +35,6 @@ def interactions(browser,url,root,output,network_latency_ms=0):
         expect(calibration).to_have_value('');calibration.fill('.5');calibration.press('Tab')
         page.get_by_text('Bright fibers on dark background',exact=True).click()
         page.get_by_role('button',name='Analyze image',exact=True).click();saved();idle()
-    def choose(label, option):
-        control=page.get_by_role('combobox',name=label,exact=True)
-        control.scroll_into_view_if_needed()
-        control.evaluate('''async e=>{
-            const d=e.closest('details');
-            if(d)await Promise.all(d.getAnimations({subtree:true}).filter(a=>a.effect.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})));
-            await new Promise(resolve=>{let old='',stable=0;const tick=()=>{
-              const r=e.getBoundingClientRect(),now=[r.x,r.y,r.width,r.height].join(',');
-              stable=now===old?stable+1:0;old=now;if(stable>=4)resolve();else requestAnimationFrame(tick);
-            };requestAnimationFrame(tick);});
-        }''')
-        control.locator('..').get_by_role('button',name='Open',exact=True).click()
-        expect(control).to_have_attribute('aria-expanded','true')
-        page.get_by_role('option',name=option,exact=True).click()
-        expect(control).to_have_attribute('aria-expanded','false')
-        expect(control).to_have_value(option)
-
     def save_reference(label, scope):
         revision=page.get_by_text(re.compile(r'^Saved reference revision: \d+ ·'))
         before=revision.inner_text().split(' ·',1)[0].rsplit(' ',1)[1]
@@ -93,20 +76,20 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     page.get_by_role('textbox',name='Biological specimen ID (leave blank if unknown)',exact=True).fill('synthetic-specimen-browser')
     page.get_by_role('textbox',name='Acquisition group (leave blank if unknown)',exact=True).fill('synthetic-session-browser')
     page.get_by_role('textbox',name='Magnification metadata',exact=True).fill('40x (synthetic metadata only)')
-    choose('Independent reference category','Valid measurable fiber')
+    checks.choose_streamlit_option(page, 'Independent reference category', 'Valid measurable fiber')
     save_reference('Save selected detection category (not boundary truth)', page)
     copied=reference('classification-only.json')
     assert len(copied['objects'])==1 and copied['objects'][0]['boundary_source']=='prediction_reference'
     prediction=copied['objects'][0]['original_prediction']
     assert prediction['fiber_id']==1 and prediction['original_row']['review_status']=='accepted'
-    choose('Independent reference category','Non-fiber object')
+    checks.choose_streamlit_option(page, 'Independent reference category', 'Non-fiber object')
     save_reference('Save selected detection category (not boundary truth)', page)
     relabeled=reference('reclassified.json')
     assert relabeled['objects'][0]['category']=='non_fiber'
     assert relabeled['objects'][0]['original_prediction']==prediction
     assert relabeled['objects'][0]['object_id']==copied['objects'][0]['object_id']
     assert events()==before_events and csv_rows('after-classification.csv')==before
-    choose('Independent reference category','Valid measurable fiber')
+    checks.choose_streamlit_option(page, 'Independent reference category', 'Valid measurable fiber')
     page.get_by_role('spinbutton',name='Independent manual reference length (µm; optional)',exact=True).fill('30')
     page.get_by_role('spinbutton',name='Independent manual reference mean diameter (µm; optional)',exact=True).fill('5')
     page.get_by_role('textbox',name='Independent measurement source / ROI identifier',exact=True).fill('Analytical synthetic dimensions')
