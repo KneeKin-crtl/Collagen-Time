@@ -54,7 +54,7 @@ def interactions(browser,url,root,output,network_latency_ms=0):
         return json.loads((output/name).read_text())
     def csv_rows(name):
         with page.expect_download() as result:
-            page.get_by_role('button',name='Download per-fiber CSV',exact=True).click()
+            page.get_by_role('button',name='Download per-fiber review audit CSV',exact=True).click()
         result.value.save_as(output/name)
         with (output/name).open(newline='',encoding='utf-8') as file:return list(csv.DictReader(file))
     def click(x,y):

@@ -250,7 +250,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
                     return
             time.sleep(.1)
         raise AssertionError(('Color did not update',x,y,green,color(x,y)))
-    def click(x,y,button='left'):
+    def click(x,y,button='left',inspect=False):
         canvas = editor().locator('#image')
         canvas.scroll_into_view_if_needed()
         canvas.evaluate('''(c,p)=>{
@@ -260,17 +260,24 @@ def interactions(browser, url, root, output, network_latency_ms=0):
         }''',[x,y])
         box = canvas.bounding_box()
         width,height = canvas.evaluate('(c)=>[c.width,c.height]')
-        page.mouse.click(box['x']+x*box['width']/width,box['y']+y*box['height']/height,button=button)
+        if inspect:
+            page.keyboard.down('Shift')
+        try:
+            page.mouse.click(box['x']+x*box['width']/width,box['y']+y*box['height']/height,button=button)
+        finally:
+            if inspect:
+                page.keyboard.up('Shift')
     def states():
         with closing(sqlite3.connect(root/'data'/'feedback.sqlite3')) as con:
             return con.execute('SELECT fiber_id,manual_classification,active FROM objects ORDER BY fiber_id').fetchall()
-    def export_rows(name):
+    def export_rows(name, accepted=False):
         with page.expect_download() as downloaded:
-            page.get_by_role('button',name='Download per-fiber CSV',exact=True).click()
+            label = 'Download measurable accepted fibers CSV' if accepted else 'Download per-fiber review audit CSV'
+            page.get_by_role('button',name=label,exact=True).click()
         downloaded.value.save_as(output/name)
         with (output/name).open(encoding='utf-8',newline='') as file:
             return list(csv.DictReader(file))
-    def displayed_pixel(x,y):
+    def displayed_patch(x,y):
         # Inspect Chromium's composited output, including the transient preview
         # canvas, rather than trusting internal state or a hidden canvas buffer.
         editor().locator('#viewport').scroll_into_view_if_needed()
@@ -283,7 +290,14 @@ def interactions(browser, url, root, output, network_latency_ms=0):
         box=c.bounding_box()
         sx,sy=box['x']+x*box['width']/1280,box['y']+y*box['height']/800
         screenshot=page.screenshot(clip=dict(x=int(sx)-2,y=int(sy)-2,width=5,height=5))
-        return Image.open(BytesIO(screenshot)).convert('RGB').getpixel((2,2))
+        return Image.open(BytesIO(screenshot)).convert('RGB')
+
+    def displayed_pixel(x,y):
+        return displayed_patch(x,y).getpixel((2,2))
+
+    def assert_visible_blue_edge(x,y):
+        colors=displayed_patch(x,y).getcolors()
+        assert any(b>max(r,g)+45 for _,(r,g,b) in colors), ('Blue edge missing from rendered view',colors)
 
     open_analysis(guided=True)
     def active(expected):
@@ -301,26 +315,27 @@ def interactions(browser, url, root, output, network_latency_ms=0):
         return editor().locator('#outline-preview').evaluate(
             '(c,p)=>Array.from(c.getContext("2d").getImageData(p[0],p[1],1,1).data)',[x,y])
     active(1)
+    automatic_red = [244,162,159]
     minimum = page.get_by_role('spinbutton', name='Minimum Fiber Length (nm)', exact=True)
     expect(minimum).to_have_value('200.000')
     minimum.fill('1000000');minimum.press('Tab')
     expect(page.get_by_text('Automatically excluded below minimum fiber length: 2',exact=True)).to_be_visible()
     active(None)
-    assert color(50,35)==[255,0,0] and color(50,115)==[255,0,0]
+    assert color(50,35)==automatic_red and color(50,115)==automatic_red
     expect(editor().locator('#accept')).to_be_disabled()
     editor().get_by_role('checkbox',name='Show short excluded fibers in red').uncheck()
-    assert color(50,35)==[200,200,200] and color(50,115)==[255,0,0]
+    assert color(50,35)==[200,200,200] and color(50,115)==automatic_red
     editor().get_by_role('checkbox',name='Show short excluded fibers in red').check()
-    assert color(50,35)==[255,0,0]
+    assert color(50,35)==automatic_red
     minimum.fill('0');minimum.press('Tab')
     expect(page.get_by_text('Automatically excluded below minimum fiber length: 0',exact=True)).to_be_visible()
     active(1)
     minimum.fill('200');minimum.press('Tab')
     wait_idle();active(1)
-    assert preview_pixel(50,32)[2]>200 and preview_pixel(50,32)[3]>230
+    assert preview_pixel(50,29)[2]>200 and preview_pixel(50,29)[3]>230
+    assert preview_pixel(50,32)[3]==0, 'Selection must leave the fiber interior clear.'
     assert preview_pixel(50,75)[3]==0 and preview_pixel(500,500)[3]==0
-    pixel=displayed_pixel(50,32)
-    assert pixel[2]>max(pixel[:2])+60, ('Active highlight is not visibly blue',pixel)
+    assert_visible_blue_edge(50,29.5)
     expect(editor().locator('#measurement')).to_contain_text('Fiber 1 · Length')
     sample=editor().locator('#outline-preview').evaluate('()=>assets.diameterPoints[1][Math.floor(assets.diameterPoints[1].length/2)]')
     assert all(abs(a-b)<=2 for a,b in zip(preview_pixel(*sample),[255,202,54,255])), sample
@@ -328,7 +343,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     source_before=original_pixels()
     analysis_before=editor().locator('#image').evaluate('c=>c.toDataURL()')
     before_states=states()
-    assert color(50,115)==[255,0,0]
+    assert color(50,115)==automatic_red
     click(50,115);active(1)
     expect(editor().locator('#status')).to_contain_text('Excluded: Image Boundary Contact')
     assert states()==before_states
@@ -346,12 +361,13 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     with zipfile.ZipFile(output/'guided-active-qc.zip') as archive:
         log=list(csv.DictReader(archive.read('boundary_exclusions.csv').decode().splitlines()))
         assert [(r['fiber_id'],r['reason']) for r in log]==[('3','Excluded: Image Boundary Contact')]
+        assert [row['fiber_id'] for row in csv.DictReader(archive.read('accepted_measurements.csv').decode().splitlines())] == ['1','2']
         for name in ('review_overlay.tiff','count_overlay.tiff'):
             pixel=Image.open(BytesIO(archive.read(name))).getpixel((50,35))
             assert pixel[1]>pixel[0] and pixel[1]>pixel[2], (name,'Blue review cursor leaked into export',pixel)
     editor().locator('#zoom').fill('400')
     active(1)
-    assert preview_pixel(50,35)[3]>230
+    assert preview_pixel(50,29)[3]>230
     for viewport_id in ('#viewport','#original-viewport'):
         editor().locator(viewport_id).evaluate('v=>{v.scrollLeft=120;v.scrollTop=30;}')
     page.set_viewport_size(dict(width=1280,height=900))
@@ -361,32 +377,13 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert states()==before_states, 'Highlighting, resize or zoom saved a correction.'
     # Repaint and a Streamlit rerender must leave the same exact target active.
     editor().locator('#showIds').uncheck();editor().locator('#showIds').check()
-    click(50,75);wait_saved();active(2)
+    click(50,75,inspect=True);wait_saved();active(2)
     expect(editor().locator('#measurement')).to_contain_text('Fiber 2 · Length')
-    assert preview_pixel(50,35)[3]==0 and preview_pixel(50,72)[3]>230
+    assert preview_pixel(50,35)[3]==0 and preview_pixel(50,69)[3]>230
     assert states()==before_states
     wait_idle()
     page.get_by_text('Review by object ID and save confirmations',exact=True).click()
-    target=page.get_by_role('combobox',name='Object ID',exact=True)
-    target.scroll_into_view_if_needed()
-    # React Aria closes popovers on scrolling. Wait for the expander's finite
-    # animations and the input's scroll position before opening its menu.
-    target.evaluate('''async e=>{
-        const animations=e.closest('details').getAnimations({subtree:true})
-            .filter(a=>a.effect.getComputedTiming().iterations!==Infinity);
-        await Promise.all(animations.map(a=>a.finished.catch(()=>{})));
-        await new Promise(resolve=>{
-            let previous='',stable=0;
-            const tick=()=>{
-                const r=e.getBoundingClientRect(),position=[r.x,r.y,r.width,r.height].join(',');
-                stable=position===previous?stable+1:0;previous=position;
-                if(stable>=4)resolve();else requestAnimationFrame(tick);
-            };requestAnimationFrame(tick);
-        });
-    }''')
-    target.locator('..').get_by_role('button',name='Open',exact=True).click()
-    expect(target).to_have_attribute('aria-expanded','true')
-    page.get_by_role('option',name='1',exact=True).click()
+    choose_streamlit_option(page,'Object ID','1')
     wait_saved();active(1)
     # Actual toolbar actions must save the highlighted ID and advance, even
     # though the displayed cursor changes before its acknowledgement returns.
@@ -419,6 +416,51 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     for expected in (2,1):
         editor().locator('#undo').click();wait_saved();active(expected)
     assert states()==before_states
+    # Both simple fibers become reviewable without changing their geometry.
+    editor().locator('#clickMode').select_option('accept_reject')
+    page.get_by_text('Original Image Verification',exact=True).click()
+    contrast=page.get_by_role('group',name='Minimum local contrast',exact=True).get_by_role('slider')
+    contrast.press('End')
+    expect(page.get_by_text('Original image verification · 0 automatically excluded · 2 awaiting review',exact=True)).to_be_visible()
+    wait_saved();active(1)
+    assert color(50,35)==color(50,75)==[244,218,40]
+    editor().get_by_text('Measured fiber length distribution',exact=True).click()
+    editor().locator('#image').evaluate('''c=>{
+        c.addEventListener('contextmenu',e=>{c.dataset.contextSuppressed=String(e.defaultPrevented);},{once:true});
+    }''')
+    click(50,75,button='right')
+    assert color(50,75)==[161,58,70] and color(50,35)==[244,218,40]
+    wait_saved();active(2)
+    expect(editor().locator('#image')).to_have_attribute('data-context-suppressed','true')
+    expect(editor().locator('#status')).to_contain_text('Fiber 2 manually rejected.')
+    click(50,35)
+    assert color(50,35)==[40,133,78]
+    wait_saved();active(1)
+    expect(editor().locator('#status')).to_contain_text('Fiber 1 manually accepted.')
+    expect(editor().locator('#review-progress')).to_contain_text('Reviewed 2 / 2')
+    expect(editor().locator('#review-progress')).to_contain_text('Selected measurable fibers: 1')
+    assert editor().locator('#length-bins meter').evaluate('e=>e.value')==1
+    accepted_rows=export_rows('direct-accepted.csv',accepted=True)
+    assert [r['fiber_id'] for r in accepted_rows]==['1']
+    length=float(accepted_rows[0]['length_um'])
+    expect(editor().locator('#measurement-summary')).to_contain_text(f'Mean length {length:.5g} µm')
+    with closing(sqlite3.connect(root/'data'/'feedback.sqlite3')) as con:
+        saved_events=con.execute('SELECT COUNT(*) FROM events').fetchone()[0]
+    click(50,35);wait_saved()
+    with closing(sqlite3.connect(root/'data'/'feedback.sqlite3')) as con:
+        assert con.execute('SELECT COUNT(*) FROM events').fetchone()[0]==saved_events
+    assert states()==[(1,'accepted',1),(2,'rejected',1),(3,None,1)]
+    click(50,75);wait_saved();assert color(50,75)==[40,133,78]
+    click(50,75,button='right');wait_saved();assert color(50,75)==[161,58,70]
+    for _ in range(4):
+        editor().locator('#undo').click();wait_saved()
+    assert states()==before_states
+    editor().get_by_text('Measured fiber length distribution',exact=True).click()
+    page.get_by_role('button',name='Reset verification defaults',exact=True).click()
+    expect(page.get_by_text('Original image verification · 0 automatically excluded · 0 awaiting review',exact=True)).to_be_visible()
+    wait_saved();active(1)
+    editor().locator('#clickMode').select_option('toggle')
+    print('Direct review colors, accepted export, distribution and repeat-safe history passed',flush=True)
     # A deliberately rejected save must restore its target, not silently skip it.
     editor().locator('#image').evaluate("()=>{args.context='deliberately-stale-guided-test';}")
     editor().locator('#reject').click();wait_saved();active(1)
@@ -493,7 +535,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert (4,'accepted',1) in states()
     print('Manual outline saved and measured',flush=True)
     with page.expect_download() as downloaded:
-        page.get_by_role('button',name='Download per-fiber CSV',exact=True).click()
+        page.get_by_role('button',name='Download per-fiber review audit CSV',exact=True).click()
     downloaded.value.save_as(output/'fibers.csv')
     with (output/'fibers.csv').open(encoding='utf-8',newline='') as csv_file:
         rows = list(csv.DictReader(csv_file))
@@ -616,7 +658,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert editor().locator('#image').evaluate('(c)=>c.toDataURL()')!=with_ids
     editor().locator('#showIds').check()
     with page.expect_download() as downloaded:
-        page.get_by_role('button',name='Download per-fiber CSV',exact=True).click()
+        page.get_by_role('button',name='Download per-fiber review audit CSV',exact=True).click()
     downloaded.value.save_as(output/'range-fibers.csv')
     with (output/'range-fibers.csv').open(encoding='utf-8',newline='') as csv_file:
         range_rows=list(csv.DictReader(csv_file))
@@ -674,7 +716,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     expect(editor().locator('#accept')).to_have_text('Accept fiber 1855 (A)')
     expect(editor().locator('#reject')).to_have_text('Reject fiber 1855 (R)')
     high_original=original_pixels()
-    assert color(10,10)==[255,0,0]
+    assert color(10,10)==automatic_red
     high_before=export_rows('toolbar-before.csv')
     assert [int(row['fiber_id']) for row in high_before]==[1855,2033]
     for action,green in (('reject',False),('accept',True)):
@@ -690,7 +732,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
         assert (value[1]>value[0] if green else value[0]>value[1]), (action,value)
         value=displayed_pixel(50,65)
         assert (value[1]>value[0] if green else value[0]>value[1]), ('visible '+action,value)
-        expect(editor().locator('#selected')).to_contain_text('Fiber 1855: '+('accepted' if green else 'rejected'))
+        expect(editor().locator('#selected')).to_contain_text('Fiber 1855: manually '+('accepted' if green else 'rejected'))
         assert_ids([1855,2033] if green else [2033])
         assert color(50,105)[1]>color(50,105)[0], 'The toolbar changed a neighboring fiber.'
         saved_rows=export_rows('toolbar-'+action+'.csv')
@@ -719,23 +761,18 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     wait_saved()
     assert_ids([1,2])
     active(1)
-    for expected in (2,1):
+    for expected in (2,4,1):
         editor().locator('#next').click();wait_saved();active(expected)
     yellow=color(310,205)
     assert min(yellow[:2])>yellow[2]+60
-    click(310,205);active(1)
-    expect(editor().locator('#status')).to_contain_text('Available in free-form inspection')
-    assert preview_pixel(310,202)[3]==0
-    free_review()
     editor().locator('#diagnostics').check()
-    expect(editor().locator('#mode-label')).to_contain_text('Review mode')
     click(310,205)
     # Optimistic approval must be green before waiting for persistence, even
     # though this object cannot enter the numerical measurement count.
     assert color(310,205)[1]>color(310,205)[0]
     wait_saved()
     assert color(310,205)[1]>color(310,205)[0]
-    expect(editor().locator('#selected')).to_contain_text('approved (green); NOT counted')
+    expect(editor().locator('#selected')).to_contain_text('manually accepted · excluded from measurements')
     expect(editor().locator('#selected')).to_contain_text('14 endpoints')
     expect(editor().locator('#selected')).to_contain_text('Length / Diameter unavailable')
     expect(editor().locator('#review-progress')).to_contain_text('Selected measurable fibers: 2')
@@ -755,7 +792,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     before_states=states()
     click(50,115)
     expect(editor().locator('#status')).to_contain_text('Excluded: Image Boundary Contact')
-    assert states()==before_states and color(50,115)==[255,0,0]
+    assert states()==before_states and color(50,115)==automatic_red
     assert color(310,205)[1]>color(310,205)[0]
     assert_ids([1,2])
     approved=editor().locator('#image').get_attribute('data-approved-fiber-ids')
@@ -780,7 +817,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     wait_saved()
     editor().locator('#zoom').fill('100')
     editor().locator('#clickMode').select_option('toggle')
-    expect(editor().locator('#mode-label')).to_contain_text('left-click toggles approval')
+    expect(editor().locator('#mode-label')).to_contain_text('Left-click toggles approval')
     click(310,205);wait_color(310,205,False)
     click(310,205);wait_color(310,205,True)
     editor().locator('#clickMode').select_option('accept_reject')
@@ -802,7 +839,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     wait_saved()
     free_review()
     wait_color(310,205,True)
-    assert color(50,115)==[255,0,0]
+    assert color(50,115)==automatic_red
     assert_ids([1,2])
     click(310,205);wait_saved()
     editor().get_by_role('button',name='Outline selected fiber',exact=True).click()
@@ -812,12 +849,18 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     wait_color(310,205,True)
     assert_ids([1,2,5])
     expect(editor().locator('#toggle')).to_have_attribute('aria-pressed','true')
-    expect(editor().locator('#selected')).to_contain_text('Fiber 5: accepted')
+    expect(editor().locator('#selected')).to_contain_text('Fiber 5: manually accepted')
     expect(editor().locator('#resolve')).to_be_hidden()
     for _ in range(3):
-        click(310,205,button='right');wait_color(310,205,False)
+        click(310,205,button='right')
+        expect(editor().locator('#overlap-id')).to_be_visible()
+        expect(editor().locator('#overlap-id').locator('option')).to_have_text(['Choose a fiber','Fiber 5','Fiber 4'])
+        editor().locator('#overlap-id').select_option('5');wait_saved()
+        editor().locator('#reject').click();wait_color(310,205,False)
         assert_ids([1,2])
-        click(310,205);wait_color(310,205,True)
+        click(310,205)
+        editor().locator('#overlap-id').select_option('5');wait_saved()
+        editor().locator('#accept').click();wait_color(310,205,True)
         assert_ids([1,2,5])
         assert color(50,35)[1]>color(50,35)[0] and color(50,75)[1]>color(50,75)[0]
     resolved_rows={int(row['fiber_id']):row for row in export_rows('resolved-approval.csv')}
@@ -827,12 +870,12 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert resolved_rows[5]['object_source']=='manual'
     assert float(resolved_rows[5]['length_um'])>0 and float(resolved_rows[5]['mean_diameter_um'])>0
     assert color(330,160)[0]>color(330,160)[1], 'Outline must not approve the entire connected crossing.'
-    # The new outline is independently eligible. The merged candidate stays
-    # available in free-form inspection and cannot replace the guided target.
+    # The repaired outline remains the only measurable object at the shared pixel.
     editor().locator('#guided').check();wait_saved();active(1)
-    click(332,160);active(1)
+    click(332,160,inspect=True);wait_saved();active(4)
     assert editor().locator('#image').evaluate('()=>assets.labels[202*assets.width+310]')==5
-    click(310,202);wait_saved();active(5)
+    click(310,202)
+    editor().locator('#overlap-id').select_option('5');wait_saved();active(5)
     expect(editor().locator('#measurement')).to_contain_text('Fiber 5 · Length')
     assert preview_pixel(330,160)[3]==0
     editor().locator('#zoom').fill('400');active(5)
@@ -843,8 +886,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
                Math.abs((v.scrollTop+v.clientHeight/2)/scale-(b[1]+b[3])/2)<2;
     }''')
     assert centered, 'Zoom did not keep the active outline centered.'
-    pixel=displayed_pixel(310,202)
-    assert pixel[2]>max(pixel[:2])+60, ('Zoomed outline target is not visibly blue',pixel)
+    assert_visible_blue_edge(310,199.5)
     editor().locator('#reject').click();wait_saved()
     assert (5,'rejected',1) in states() and (4,'accepted',1) in states()
     print('Crossing and overlapping outline retain exact masks, values and decision IDs',flush=True)

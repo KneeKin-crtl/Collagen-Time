@@ -7,6 +7,7 @@ from .visualization import count_overlay, review_overlay
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 from .pipeline import ensure_annotation
 from .morphology import FIELDS
+from .quality import counted_candidates
 from .verification import FIELDS as VERIFICATION_FIELDS
 from .exclusions import (BOUNDARY_REASON, LENGTH_REASON, MINIMUM_FIBER_LENGTH_NM,
                          automatic_exclusion_rows, boundary_rows)
@@ -60,6 +61,7 @@ def result_archive(result):
             tifffile.imwrite(buffer, array)
             archive.writestr(name + ".tiff", buffer.getvalue())
         archive.writestr("fibers.csv", csv_bytes(result.table.loc[~automatic_exclusion_rows(result.table)]))
+        archive.writestr("accepted_measurements.csv", csv_bytes(result.table.loc[counted_candidates(result.table)]))
         archive.writestr("boundary_exclusions.csv", csv_bytes(boundary_exclusion_log(result)))
         archive.writestr("length_exclusions.csv", csv_bytes(length_exclusion_log(result)))
         archive.writestr("morphology_exclusions.csv", csv_bytes(morphology_log(result)))

@@ -2,11 +2,19 @@ import cv2
 import numpy as np
 from .preprocessing import normalize
 from .exclusions import automatic_exclusion_rows
-from .quality import counted_candidates, review_approved_candidates
+from .quality import counted_candidates, review_states
 
 COUNTED_COLOR = (0, 255, 0)
 EXCLUDED_COLOR = (255, 0, 0)
 AMBIGUOUS_COLOR = (255, 223, 0)
+REVIEW_COLORS = {
+    'automatic_accepted': (160, 239, 167),
+    'manual_accepted': (0, 116, 48),
+    'needs_review': AMBIGUOUS_COLOR,
+    'automatic_rejected': (255, 152, 149),
+    'manual_rejected': (151, 23, 38),
+}
+REVIEW_OPACITY = .8
 
 
 def display_rgb(image):
@@ -31,13 +39,7 @@ def display_rgb(image):
     return np.rint(values * 255).astype(np.uint8)
 
 
-def count_overlay(image, labels, table, opacity=.6):
-    """Tint candidate pixels using the API's counting decisions, never the mask.
-
-    Background is unchanged. This is the color layer only; accepted fiber ID
-    callouts are composited separately for the primary view and exported images.
-    Every label must have exactly one explicit API decision.
-    """
+def _overlay_inputs(image, labels, table, opacity):
     if not np.isfinite(opacity) or not 0 < opacity <= 1:
         raise ValueError('Overlay opacity must be finite and between 0 and 1.')
     labels = np.asarray(labels)
@@ -58,7 +60,12 @@ def count_overlay(image, labels, table, opacity=.6):
     present = present[present != 0]
     if not np.array_equal(np.sort(table.fiber_id.to_numpy()), present):
         raise ValueError('Candidate labels and API decisions must describe exactly the same objects.')
-    canvas = display_rgb(image)
+    return display_rgb(image), labels, table
+
+
+def count_overlay(image, labels, table, opacity=.6):
+    """Tint the exact mask pixels by measurement inclusion."""
+    canvas, labels, table = _overlay_inputs(image, labels, table, opacity)
     if table.empty:
         return canvas
     decisions = np.zeros(int(labels.max()) + 1, dtype=np.uint8)
@@ -74,20 +81,13 @@ def count_overlay(image, labels, table, opacity=.6):
     return canvas
 
 
-def review_overlay(image, labels, table, opacity=.6):
-    """Green #00FF00 approval tint; numerical eligibility remains unchanged."""
-    display=table.copy()
-    display['review_status']=np.where(review_approved_candidates(table),'accepted','review_required')
-    canvas = count_overlay(image, labels, display, opacity)
-    if 'requires_manual_review' in table:
-        ambiguous = table.requires_manual_review & display.review_status.ne('accepted')
-        if 'manual_classification' in table:
-            ambiguous &= table.manual_classification.isna()
-        ambiguous &= ~automatic_exclusion_rows(table)
-        pixels = np.isin(labels, table.loc[ambiguous, 'fiber_id'])
-        source = display_rgb(image)
-        canvas[pixels] = np.rint((1 - opacity) * source[pixels]
-                                 + opacity * np.asarray(AMBIGUOUS_COLOR)).astype(np.uint8)
+def review_overlay(image, labels, table, opacity=REVIEW_OPACITY):
+    """Apply the same review palette as the interactive editor."""
+    canvas, labels, table = _overlay_inputs(image, labels, table, opacity)
+    states = review_states(table)
+    for state, color in REVIEW_COLORS.items():
+        pixels = np.isin(labels, table.loc[states.eq(state), 'fiber_id'])
+        canvas[pixels] = np.rint((1 - opacity) * canvas[pixels] + opacity * np.asarray(color)).astype(np.uint8)
     return canvas
 
 

@@ -36,12 +36,13 @@
  <label><input id="showIds" type="checkbox" checked> Show accepted fiber IDs</label>
  <label><input id="showShort" type="checkbox" checked> Show short excluded fibers in red</label>
  <label><input id="showOverlay" type="checkbox" checked> Show segmentation overlay</label>
- <label><input id="guided" type="checkbox" checked> Guided review (blue target, auto-advance)</label>
+ <label><input id="guided" type="checkbox" checked> Guided review (advance after toolbar or keyboard decisions)</label>
  <label>Zoom <input aria-label="Zoom" id="zoom" type="range" min="50" max="800" value="100" step="25"> <span id="zoomLabel">100%</span></label>
  <label><input id="diagnostics" type="checkbox"> Click diagnostics</label>
 </div>
 <div id="mode-label" role="status">Review mode · left-click approves / right-click rejects</div>
 <div id="selected" aria-live="polite">Select a colored object to inspect its category.</div>
+<label id="overlap-picker" hidden>Fibers at this pixel <select id="overlap-id"></select></label>
 <div id="measurement" aria-live="polite" hidden></div>
 <div id="verification" aria-live="polite" hidden></div>
 <div id="status" role="status">Wait for all corrections to be saved before exporting or closing.</div>
@@ -57,7 +58,17 @@
  </section>
 </div>
 <div id="review-progress" aria-live="polite"></div>
-<div class="legend"><span class="cyan">Blue: active fiber mask</span><span>Dark line and rings: centerline and endpoints</span><span>Gold: diameter sample positions</span><span class="green">Green: approved mask (#00FF00 tint)</span><span class="red">Red: excluded or rejected mask</span><span class="yellow">Yellow: ambiguous structure requiring review</span><span>Green approval does not guarantee usable measurements. Measurement counts and ID labels include measurable fibers only.</span></div>
+<div id="measurement-summary"></div>
+<details id="length-distribution"><summary>Measured fiber length distribution</summary><div id="length-bins"></div></details>
+<div class="legend">
+ <span data-review-color="automatic_accepted">Automatically accepted</span>
+ <span data-review-color="manual_accepted">Manually accepted</span>
+ <span data-review-color="needs_review">Requires review</span>
+ <span data-review-color="automatic_rejected">Automatically rejected</span>
+ <span data-review-color="manual_rejected">Manually rejected</span>
+ <span class="selection-key">Selected outline</span>
+ <span>Dark line and rings: centerline and endpoints</span><span>Gold: diameter sample positions</span>
+</div>
 <details id="diagnostic-panel" hidden><summary>Click diagnostics (local, last 40 records)</summary><pre id="click-log"></pre></details>
 <script src="editor.js"></script>
 </body>

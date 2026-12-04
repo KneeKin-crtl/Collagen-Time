@@ -1,55 +1,55 @@
-# Persistent approval highlights
+# Manual review decisions and measurement eligibility
 
-Left-click in **Review mode** saves approval of the exact detected mask. The
-highlight uses #00FF00 at the existing 60% opacity over the source image. Right-click
-saves rejection. Background clicks never choose a nearby mask. In **Outline mode**,
-left-click adds a boundary vertex; a persistent mode indicator distinguishes these
-actions. A newly approved mask does not clear earlier approvals.
+In guided review, the earlier image click handler routed the first click on a
+different fiber to selection. The blue selection fill also covered the underlying
+classification tint. A direct left or right click now saves the chosen decision
+for the exact hit mask, and a separate blue outline marks selection.
 
-## Cause and correction
+| Review state | Analysis overlay |
+| --- | --- |
+| Automatically accepted | Light green |
+| Manually accepted | Dark green |
+| Requires manual review | Yellow |
+| Automatically rejected | Light red |
+| Manually rejected | Dark red |
+| Selected fiber | Blue outline |
 
-The original event path received the click, mapped it to the correct source pixel
-and fiber ID, and saved `manual_classification=accepted`. The display then derived
-its green bit from `accept && can_accept`, where `can_accept` represented numerical
-measurement eligibility. On confirmation the backend returned the same excluded
-measurement status. Consequently, an approved but branched, tiny or filtered mask
-could never stay green. Repainting that status did not fix this state coupling.
+The viewer combines the current automatic decision and the saved manual label.
+A manual label takes precedence for reviewable masks. Previously saved labels
+remain in the audit history when an exclusion setting changes or a newer outline
+supersedes the mask.
 
-The review layer now derives a separate `review_approved` flag from saved human
-labels, falling back to the automatic inclusion decision for unreviewed objects.
-The browser projects that same approval flag immediately, paints only pixels with
-the chosen segmentation ID, and repaints on saved confirmation. Reopening derives
-approval again from SQLite; it does not depend on an old canvas or browser cache.
-Superseded/hidden masks retain their labels in history but are not reapproved by
-historical decisions after a newer manual outline owns their pixels.
+The reviewed counter counts each reviewed fiber once. Repeating the same saved
+label leaves the correction history intact. Undo and redo follow changed decisions
+and saved outlines. If reprocessing changes a detected mask or reuses an ID for
+different pixels, the existing corrections remain associated with their original
+masks. Reopening the matching analysis restores those corrections.
 
-Measurement eligibility still controls `included_in_measurement_statistics`,
-the **Measured fibers** count, statistics and numeric image ID callouts. A green
-approved mask can show **NOT counted** with its QC reason. Missing measurements
-remain missing. Segmentation, calibration and centerline/diameter methods are
-unchanged. Explicit acceptance/rejection labels used by the feedback classifier
-are unchanged.
+## Measurement results
 
-## Exports
+Review acceptance records a human judgment about the mask. Measurement eligibility
+still requires the configured length and width criteria, original-image verification,
+and usable geometry and calibration. The viewer reports the reason for an accepted
+fiber with unavailable measurements. Boundary, minimum-length and low-confidence
+verification exclusions retain their existing locks.
 
-- `review_approved` in the full CSV records the saved approval highlight.
-- `included_in_measurement_statistics` records numerical inclusion independently.
-- `review_overlay.tiff` matches the primary approval image, with measured ID labels.
-- Existing `count_overlay.tiff` retains the measurement-inclusion view.
-- The accepted-measurements CSV still excludes ineligible objects. No invented
-  length or diameter is exported for an approved but unmeasurable mask.
+The viewer updates accepted, rejected, reviewed and pending counts along with
+the mean length, approximate mean diameter, and measured length distribution.
+The preview reflects queued decisions, and the page table and downloads refresh
+from the saved result. Wait for **All corrections saved** before downloading.
 
-## Diagnostics and verification
+- **Download measurable accepted fibers CSV** and the QC ZIP's
+  `accepted_measurements.csv` contain only measurement-eligible accepted fibers.
+- The per-fiber review audit includes `original_classification`, `manual_classification`,
+  `effective_classification`, `manual_reviewed` and the exclusion fields.
+  `review_approved` records the display approval and `included_in_measurement_statistics`
+  records numerical inclusion.
+- `review_overlay.tiff` uses the same review palette as the viewer and
+  `count_overlay.tiff` shows measurement inclusion. Both include measured-fiber IDs.
 
-Enable **Click diagnostics** to inspect the last 40 local records: client and
-original-image coordinates, detected ID, approval before/after, numerical inclusion,
-masked redraws, and save confirmations. Logging is off by default, bounded in
-memory, and is not written to the dataset or sent to an external service.
+## Diagnostics
 
-Generated-data browser checks cover an ambiguous 14-endpoint mask as well as
-measurable fibers, multiple approvals, exact background handling, source-coordinate
-mapping at 400% zoom, display redraws, mode changes, fresh-page restoration,
-rejection/approval cycles, CSV inclusion and manual outline repair. Unit tests
-independently verify mask-only blending, pure #00FF00 at full opacity, unchanged
-source pixels, unchanged raw measurements, separate export overlays, filter changes,
-and persistent Undo/Redo. No scientific accuracy claim follows from these checks.
+**Click diagnostics** records the last 40 local events, including browser and
+original-image coordinates, detected IDs, mask redraws and save confirmations.
+The browser harness checks these against the saved decisions and accepted export
+using generated fixtures.

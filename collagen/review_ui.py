@@ -8,14 +8,14 @@ import streamlit as st
 
 from .editor import fiber_editor, editor_assets, editor_objects, label_sprite
 from .export import csv_bytes
-from .exclusions import automatic_exclusion_rows
 from .feedback import FeedbackStore, fingerprint, feedback_directory, image_identity
 from .learning import retrain
 from .review import ReviewSession
 from .id_labels import fiber_id_layout
 from .selection import select_baseline
-from .quality import approval_block_details
+from .quality import approval_block_details, reviewable_candidates
 from .ui import summary_cards
+from .visualization import REVIEW_COLORS, REVIEW_OPACITY
 from .reference_ui import reference_panel, reference_payload, save_reference_outline
 
 
@@ -25,17 +25,17 @@ def request_review_selection(selected_key, request_key):
                                        fiber_id=st.session_state.get(selected_key))
 
 
-def visible_review_objects(table, view_mode, guided=True):
+def visible_review_objects(table, view_mode, guided=False):
     return [obj for obj in editor_objects(table)
             if not obj['locked_exclusion'] and (not guided or obj['guided_eligible'])
             and (view_mode == 'all'
-                 or (view_mode == 'hide_auto' and (obj['accepted'] or obj['verification_reviewable'] or obj['manual'] is not None))
+                 or (view_mode == 'hide_auto' and obj['review_state'] != 'automatic_rejected')
                  or (view_mode == 'review' and obj['needs_review']))]
 
 
 def next_review_object(table, selected=None, view_mode='all'):
     """Choose an unreviewed visible cursor target without changing decisions."""
-    ids = sorted(obj['fiber_id'] for obj in visible_review_objects(table, view_mode)
+    ids = sorted(obj['fiber_id'] for obj in visible_review_objects(table, view_mode, guided=True)
                  if obj['fiber_id'] != selected and obj['manual'] is None)
     return next((fiber_id for fiber_id in ids if selected is not None and fiber_id > selected),
                 ids[0] if ids else None)
@@ -61,16 +61,25 @@ def comparison_editor(result, review=None, image_name='', **kwargs):
     # cache miss requests them again; no image files or datasets are exposed.
     payload = {} if acknowledged else assets
     known_sprites = set(acknowledged.get('sprites', ()))
-    reviewable = ~automatic_exclusion_rows(result.table)
+    reviewable = reviewable_candidates(result.table)
     return fiber_editor(**payload, asset_key=asset_key, objects=editor_objects(result.table),
+                        review_colors=REVIEW_COLORS, review_opacity=REVIEW_OPACITY,
                         source_image=dict(name=image_name or getattr(review,'image_name',''),
                             sha256=result.parameters.get('source_sha256',''),
                             width=int(result.original.shape[1]),height=int(result.original.shape[0])),
-                        review_progress=dict(total=int(reviewable.sum()),
-                            reviewed=int((result.table.manual_classification.notna() & reviewable).sum()) if 'manual_classification' in result.table else 0),
+                        review_progress=dict(total=int(reviewable.sum())),
                         id_sprites=[sprites[item['fiber_id']] for item in result.id_labels
                                     if sprites[item['fiber_id']]['sprite_key'] not in known_sprites],
                         fiber_id_labels=result.id_labels, **kwargs)
+
+
+def correction_notice(row, label):
+    message = f'Fiber {row.fiber_id} manually {label}.'
+    if label == 'accepted':
+        details = approval_block_details(row)
+        if details['message']:
+            message += ' Excluded from measurements. ' + details['message']
+    return message
 
 
 def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_auto_exclusions=False):
@@ -173,8 +182,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                     raise ValueError('Select a fiber in the current image review.')
                 selected = event.get('fiber_id')
                 if selected is not None and (isinstance(selected, bool) or not isinstance(selected, int)
-                        or selected not in {o['fiber_id'] for o in visible_review_objects(result.table, 'all',
-                                                                                       guided=event.get('guided') is not False)}):
+                        or selected not in {o['fiber_id'] for o in visible_review_objects(result.table, 'all')}):
                     raise ValueError('Select an active visible object.')
                 st.session_state[selected_key] = selected
             elif event.get('action') == 'reference_outline':
@@ -195,11 +203,11 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                        'Review target updated; no correction saved.' if event.get('action') == 'select' else
                        'Independent reference saved; predictions and measurements unchanged.' if event.get('action') == 'reference_outline' else
                        'Correction saved.' if selected else 'Nothing to undo/redo.')
-            # Preview the quality gate without another image/geometry build.
-            if selected and event.get('action') == 'accept':
+            if selected and event.get('action') in ('toggle', 'accept', 'reject'):
                 row = result.table.loc[result.table.fiber_id.eq(selected)].iloc[0]
-                if row.get('automatic_category') in ('too_small','ambiguous') and not row.verification_reviewable:
-                    message = f'Human label saved for fiber {selected}; not included in measurements. ' + approval_block_details(row)['message']
+                action = event['action']
+                label = 'rejected' if action == 'reject' or (action == 'toggle' and row.review_approved) else 'accepted'
+                message = correction_notice(row, label)
             st.session_state[notice_key] = dict(level='success', text=message)
         except (ValueError, sqlite3.Error, OSError) as error:
             st.session_state[notice_key] = dict(level='warning', text=str(error))
@@ -220,13 +228,13 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
         st.warning('Some accepted objects cannot provide reliable complete measurements. Their original QC flags are retained. Outline a separated individual fiber if appropriate; accepting a merged or truncated object does not reconstruct its missing centerline.')
 
     with st.expander('Review by object ID and save confirmations', expanded=False):
-        st.caption(f'Object classifier: {model_name}. A/R accept/reject the selected object, N advances, Ctrl+Z undoes and Ctrl+Y redoes. In guided review, clicking a different fiber selects it for inspection.')
+        st.caption('Left-click the analysis image to accept and right-click to reject. Shift-click or use Object ID to inspect before deciding. A/R classifies the selected fiber, N advances, Ctrl+Z undoes and Ctrl+Y redoes.')
         if st.session_state.get(selected_key) is not None and st.session_state.get(selected_key) not in ids:
             st.session_state[selected_key] = None
         selected = st.selectbox('Object ID', ids, index=None, key=selected_key, disabled=not ids,
                                 on_change=request_review_selection, args=(selected_key, selection_key))
         st.caption('Use these buttons to confirm an already correct decision as a reviewed training/evaluation example. A click toggle also saves a reviewed example. Each object is one detected mask; connected fibers may share a mask until individually outlined.')
-        st.caption('The selected Object ID shares the main viewer target. Guided review highlights that mask in blue and shows its measurement geometry and advances to the next unreviewed object after acceptance or rejection. Turn Guided review off for free-form inspection or outline repair. The blue highlight is temporary and never exported.')
+        st.caption('A blue outline marks the selected mask. Guided review advances to the next unreviewed object after a toolbar or keyboard decision. A direct mouse decision keeps the clicked mask selected.')
         if selected is not None:
             selected_row = result.table.loc[result.table.fiber_id.eq(selected)].iloc[0]
             if selected_row.get('morphology_excluded'):
@@ -253,12 +261,10 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                               if st.session_state.get('review-guided-' + key, True) else int(selected))
                     st.session_state[pending_selection_key] = target
                     st.session_state[selection_key] = dict(token=uuid.uuid4().hex, fiber_id=target)
-                message='Correction saved.' if changed else 'Nothing to undo.'
-                if accept and changed:
+                message='Review history updated.' if changed else 'Nothing to undo or redo.'
+                if accept or reject:
                     row=result.table.loc[result.table.fiber_id.eq(selected)].iloc[0]
-                    blocked=approval_block_details(row)
-                    if blocked['message'] and not row.verification_reviewable:
-                        message=f'Human label saved for fiber {selected}; not included in measurements. '+blocked['message']
+                    message = correction_notice(row, 'accepted' if accept else 'rejected')
                 st.session_state[notice_key] = dict(level='success', text=message)
             except (ValueError, sqlite3.Error, OSError) as error:
                 st.session_state[notice_key] = dict(level='warning', text=str(error))
