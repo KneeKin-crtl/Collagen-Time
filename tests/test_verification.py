@@ -15,7 +15,7 @@ from collagen.review import ReviewSession
 from collagen.segmentation import ThresholdSegmenter
 from collagen.selection import SelectionFilters, select_baseline
 from collagen.verification import VerificationSettings
-from collagen.visualization import review_overlay
+from collagen.visualization import REVIEW_COLORS, review_overlay
 
 
 def curved_pair(kind):
@@ -67,7 +67,8 @@ def test_curved_neighbors_need_separate_original_intensity_profiles(kind, reason
     if reason:
         assert secondary['verification_excluded'] and reason in secondary['verification_reason']
         assert secondary['verification_separation'] == 0
-        assert np.all(review_overlay(image, result.labels, result.table)[second] == [255, 0, 0])
+        assert np.all(review_overlay(image, result.labels, result.table, opacity=1)[second]
+                      == REVIEW_COLORS['automatic_rejected'])
     else:
         assert secondary['verification_separation'] >= .95
         assert secondary['verification_status'] == 'high'

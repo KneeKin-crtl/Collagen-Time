@@ -1,6 +1,7 @@
 """Full-resolution exclusion rectangles; proposals always require user review."""
 import numbers
 import numpy as np
+import pandas as pd
 from skimage.measure import label, regionprops
 from .preprocessing import normalize
 
@@ -16,11 +17,19 @@ def below_minimum_length(length_um, minimum_um):
             & ~np.isclose(length_um, minimum_um, rtol=1e-12, atol=0.))
 
 
-def automatic_exclusion_rows(table):
+def locked_exclusion_rows(table):
+    """Screening decisions that lock manual label changes."""
     excluded = boundary_rows(table)
-    for column in ('length_excluded', 'morphology_excluded', 'verification_excluded'):
+    for column in ('length_excluded', 'verification_excluded'):
         if column in table:
             excluded |= table[column].fillna(False).astype(bool)
+    return excluded
+
+
+def automatic_exclusion_rows(table):
+    excluded = locked_exclusion_rows(table)
+    if 'morphology_excluded' in table:
+        excluded |= table.morphology_excluded.fillna(False).astype(bool)
     return excluded
 
 
@@ -38,7 +47,8 @@ def boundary_metadata(bbox, shape, margin, *, enabled=True):
 
 def boundary_rows(table):
     """Include older records that predate the configurable margin."""
-    contact = table['border_touch'].fillna(False).astype(bool)
+    contact = (table.border_touch.fillna(False).astype(bool) if 'border_touch' in table
+               else pd.Series(False, index=table.index))
     if 'boundary_excluded' in table:
         contact = table['boundary_excluded'].where(table['boundary_excluded'].notna(), contact).astype(bool)
     return contact

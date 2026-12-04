@@ -16,7 +16,7 @@ from .morphology import DEFAULTS, FIELDS, exclusion_reasons, shape_features
 from .learning import object_features, predict
 from .pipeline import Analysis, DISTANCE_FIELDS
 from .preprocessing import normalize
-from .quality import classify, review_approved_candidates
+from .quality import classify, counted_candidates, review_states, reviewable_candidates
 from .visualization import COUNTED_COLOR, EXCLUDED_COLOR
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 from .selection import apply_selection
@@ -95,17 +95,30 @@ class ReviewSession:
         boundary_ids = baseline.table.loc[boundary_rows(baseline.table), 'fiber_id']
         self.boundary_mask = np.isin(baseline.labels, boundary_ids)
         self.detected_shape = baseline.table.set_index('fiber_id').reindex(columns=FIELDS).to_dict('index')
+        slices = find_objects(baseline.labels)
+        mask_signatures = {}
+        for fiber_id in baseline.table.fiber_id:
+            ys, xs = slices[fiber_id - 1]
+            bbox = (ys.start, xs.start, ys.stop, xs.stop)
+            pixels = np.packbits((baseline.labels[ys, xs] == fiber_id).ravel()).tobytes()
+            mask_signatures[int(fiber_id)] = fingerprint(bbox, pixels)
         self.analysis_key = fingerprint(self.image_key, parameters)
         if not store.has_analysis(self.analysis_key):
-            self.register(parameters, source_sha)
+            self.register(parameters, source_sha, slices)
+        if store.detected_mask_signatures(self.analysis_key) != mask_signatures:
+            # Keep existing review keys for matching masks. A reprocessed mask
+            # can have a recycled fiber ID even with the same detector settings.
+            parameters['detected_mask_signature'] = fingerprint(mask_signatures)
+            self.analysis_key = fingerprint(self.image_key, parameters)
+            if not store.has_analysis(self.analysis_key):
+                self.register(parameters, source_sha, slices)
         self.refresh()
 
-    def register(self, parameters, source_sha):
+    def register(self, parameters, source_sha, slices):
         b = self.baseline
         gray = normalize(b.original)
         calibration = b.parameters['calibration_um_per_px']
         objects = []
-        slices = find_objects(b.labels)
         for row in b.table.to_dict('records'):
             fiber_id = int(row['fiber_id'])
             ys, xs = slices[fiber_id - 1]
@@ -293,9 +306,14 @@ class ReviewSession:
             table.loc[ineligible, 'review_status'] = 'review_required'
             table.loc[ineligible, 'classification'] = 'rejected'
             table.loc[ineligible, 'included_in_measurement_statistics'] = False
-        table['review_approved']=review_approved_candidates(table)
+        table['review_state'] = review_states(table)
+        table['review_approved'] = table.review_state.isin(('automatic_accepted', 'manual_accepted'))
+        table['effective_classification'] = np.select(
+            [table.review_approved, table.review_state.eq('needs_review')], ['accepted', 'requires_review'], default='rejected')
+        table['manual_reviewed'] = table.manual_classification.notna() & reviewable_candidates(table)
         accepted = table.classification.eq('accepted')
-        measured = table[table.included_in_measurement_statistics.astype(bool)]
+        measured = table[counted_candidates(table)]
+        visible_table = table[table.visible_in_overlay]
         summary = dict(candidate_count=len(table), accepted_count=int(accepted.sum()),
                        accepted_isolated_count=len(measured), accepted_measurement_count=len(measured),
                        accepted_pending_measurement_count=int(accepted.sum())-len(measured),
@@ -305,9 +323,11 @@ class ReviewSession:
                        boundary_excluded_count=int(boundary_rows(table).sum()),
                        excluded_region_count=int(table.excluded_region.sum()),
                        **verification_counts(table),
-                       manual_reviewed_count=int((table.manual_classification.notna() & ~automatic_exclusion_rows(table)).sum()),
+                       manual_reviewed_count=int(table.manual_reviewed.sum()),
                        manual_added_count=len(manuals),
                        review_approved_count=int(table.review_approved.sum()),
+                       rejected_count=int(visible_table.effective_classification.eq('rejected').sum()),
+                       remaining_review_count=int(visible_table.effective_classification.eq('requires_review').sum()),
                        accepted_mean_length_um=float(measured.length_um.mean()),
                        accepted_mean_diameter_um=float(measured.mean_diameter_um.mean()))
         if self.filters is not None:
@@ -469,7 +489,8 @@ class ReviewSession:
             if selected.empty or not selected.iloc[0].visible_in_overlay:
                 raise ValueError('Select an active visible object.')
         else:
-            if (not isinstance(x, (int, float)) or not isinstance(y, (int, float))
+            if (isinstance(x, bool) or isinstance(y, bool)
+                or not isinstance(x, (int, float)) or not isinstance(y, (int, float))
                 or not np.isfinite([x,y]).all() or x < 0 or y < 0
                 or x >= self.result.labels.shape[1] or y >= self.result.labels.shape[0]):
                 raise ValueError('Click coordinates must be inside the original image.')
@@ -479,10 +500,6 @@ class ReviewSession:
         if fiber_id == 0:
             raise ValueError('No detected object at that pixel. Zoom in, or outline a missed fiber.')
         row = self.result.table.loc[self.result.table.fiber_id.eq(fiber_id)].iloc[0]
-        if (event.get('guided') is True and not row.boundary_excluded and not row.length_excluded
-                and not row.verification_excluded and not row.verification_reviewable
-                and row.get('automatic_category', 'accepted') != 'accepted'):
-            raise ValueError('This fiber is available in free-form inspection.')
         label = ('accepted' if event['action'] == 'accept' else 'rejected' if event['action'] == 'reject'
                  else 'rejected' if row.review_approved else 'accepted')
         self.correct(fiber_id, label, role, event['token'])

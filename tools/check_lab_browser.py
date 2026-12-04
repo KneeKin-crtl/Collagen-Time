@@ -122,7 +122,7 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     expect(frame.locator('#selected')).to_contain_text('Fiber 2: automatically excluded')
     expect(frame.locator('#verification')).to_contain_text('Local contrast 0.0%')
     expect(frame.locator('#accept')).to_be_disabled()
-    assert canvas.evaluate('c=>Array.from(c.getContext("2d").getImageData(50,75,1,1).data)') == [255,0,0,255]
+    assert canvas.evaluate('c=>Array.from(c.getContext("2d").getImageData(50,75,1,1).data)') == [244,162,159,255]
     frame.locator('#showOverlay').uncheck()
     assert canvas.evaluate('c=>c.toDataURL()')==source_pixels
     expect(canvas).to_have_attribute('data-inspected-fiber-id','2')
@@ -178,11 +178,12 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     expect(page.get_by_role('combobox',name='Dataset role for this image',exact=True)).to_be_disabled()
     assert frame.locator('#original-image').evaluate('c=>c.toDataURL()')==source_pixels
     with page.expect_download() as downloaded:
-        page.get_by_role('button',name='Download per-fiber CSV',exact=True).click()
+        page.get_by_role('button',name='Download measurable accepted fibers CSV',exact=True).click()
     downloaded.value.save_as(output/'ui-measurements.csv')
     with (output/'ui-measurements.csv').open(encoding='utf-8',newline='') as file:
         rows=list(csv.DictReader(file))
-    assert [int(r['fiber_id']) for r in rows if r['included_in_measurement_statistics']=='True']==[2]
+    assert [int(r['fiber_id']) for r in rows]==[2]
+    assert all(r['included_in_measurement_statistics']=='True' for r in rows)
     assert all(float(r['calibration_um_per_px'])==.5 for r in rows)
     assert not errors,errors
     assert not external,external

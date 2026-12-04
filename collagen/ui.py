@@ -55,7 +55,7 @@ def empty_workspace():
 def measurement_table(table):
     """Order and label existing columns without changing table/export data."""
     first=['fiber_id','length_um','mean_diameter_um','diameter_sd_um','area_um2',
-           'review_approved','review_status','included_in_measurement_statistics','exclusion_reason']
+           'effective_classification','manual_reviewed','included_in_measurement_statistics','exclusion_reason']
     order=[name for name in first if name in table]+[name for name in table if name not in first]
     st.dataframe(table,hide_index=True,column_order=order,column_config={
         'fiber_id':st.column_config.NumberColumn('Fiber ID'),

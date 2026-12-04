@@ -13,7 +13,7 @@ from collagen.feedback import FeedbackStore
 from collagen.quality import review_approved_candidates
 from collagen.review import ReviewSession
 from collagen.selection import SelectionFilters
-from collagen.visualization import review_overlay, count_overlay
+from collagen.visualization import REVIEW_COLORS, REVIEW_OPACITY, review_overlay, count_overlay
 from test_approval import review_fixture, click
 
 
@@ -23,6 +23,7 @@ def test_approval_colors_the_exact_mask_without_fabricating_measurements(tmp_pat
     fields=['fiber_id','length_um','mean_diameter_um','diameter_sd_um','endpoints']
     measurements=r.result.table[fields].copy()
     before=count_overlay(original,labels,r.result.table)
+    review_before=review_overlay(original,labels,r.result.table)
     with patch('collagen.review.measure',side_effect=AssertionError('Approval remeasured geometry')):
         click(r,'accept',310,205)
     row=r.result.table.iloc[2]
@@ -33,11 +34,13 @@ def test_approval_colors_the_exact_mask_without_fabricating_measurements(tmp_pat
     obj=editor_objects(r.result.table)[2]
     assert obj['approved'] and not obj['accepted'] and not obj['measurable']
     overlay=review_overlay(original,labels,r.result.table)
-    assert tuple(overlay[205,310])==(80,233,80)  # #00FF00 at 60% over source RGB 200.
-    assert tuple(review_overlay(original,labels,r.result.table,opacity=1)[205,310])==(0,255,0)
+    manual_green = REVIEW_COLORS['manual_accepted']
+    expected = np.rint(200 * (1 - REVIEW_OPACITY) + REVIEW_OPACITY * np.array(manual_green))
+    assert np.array_equal(overlay[205,310], expected)
+    assert tuple(review_overlay(original,labels,r.result.table,opacity=1)[205,310]) == manual_green
     # Pixel inside the object's bounding box but outside its segmented shape.
     assert labels[170,350]==0 and np.all(overlay[170,350]==original[170,350])
-    assert np.array_equal(overlay[labels!=3],before[labels!=3])
+    assert np.array_equal(overlay[labels!=3],review_before[labels!=3])
     assert np.array_equal(count_overlay(original,labels,r.result.table),before)
     pd.testing.assert_frame_equal(r.result.table[fields],measurements)
     np.testing.assert_array_equal(r.result.original,original)

@@ -31,12 +31,14 @@ def test_segmentation_and_qc_export():
     assert result.table.crossing_merge.sum() == 1
     assert 'below_min_area' in ';'.join(result.table.qc_flags)
     with zipfile.ZipFile(BytesIO(result_archive(result))) as archive:
-        assert len(archive.namelist()) == 14
+        assert len(archive.namelist()) == 15
         assert 'review_overlay.tiff' in archive.namelist()
         assert np.array_equal(tifffile.imread(BytesIO(archive.read('original.tiff'))), image)
         labels = tifffile.imread(BytesIO(archive.read('labels.tiff')))
         assert np.array_equal(labels, result.labels)
         assert len(pd.read_csv(BytesIO(archive.read('fibers.csv')))) == 2
+        accepted = pd.read_csv(BytesIO(archive.read('accepted_measurements.csv')))
+        assert accepted.fiber_id.tolist() == result.table.loc[result.table.review_status.eq('accepted'), 'fiber_id'].tolist()
         audit = pd.read_csv(BytesIO(archive.read('boundary_exclusions.csv')))
         assert audit.fiber_id.tolist() == result.table.loc[result.table.border_touch, 'fiber_id'].tolist()
         assert json.loads(archive.read('summary.json'))['candidate_count'] == 4
