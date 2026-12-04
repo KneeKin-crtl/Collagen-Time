@@ -6,6 +6,7 @@ from numbers import Real
 import numpy as np
 import pandas as pd
 
+from .morphology import DEFAULTS, exclusion_reasons
 from .exclusions import BOUNDARY_REASON, MINIMUM_FIBER_LENGTH_NM, below_minimum_length, boundary_rows
 
 
@@ -22,14 +23,24 @@ class SelectionFilters:
     min_width_px: float = 3.
     exclude_border: bool = True  # Kept for loading older selection settings.
     crossing_policy: str = 'review'
+    min_aspect_ratio: float = DEFAULTS['min_aspect_ratio']
+    max_circularity: float = DEFAULTS['max_circularity']
+    min_length_to_width: float = DEFAULTS['min_length_to_width']
+    exclude_dots: bool = DEFAULTS['exclude_dots']
+    exclude_nonfibrous: bool = DEFAULTS['exclude_nonfibrous']
 
     def __post_init__(self):
         if not isinstance(self.research_range_enabled,bool) or not isinstance(self.exclude_border,bool):
             raise ValueError('Range and border options must be true or false.')
-        for name in ('min_diameter_nm', 'max_diameter_nm', 'min_length_um', 'min_area_um2', 'min_width_px'):
+        for name in ('min_diameter_nm', 'max_diameter_nm', 'min_length_um', 'min_area_um2', 'min_width_px',
+                     'min_aspect_ratio', 'max_circularity', 'min_length_to_width'):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(value) or value < 0:
                 raise ValueError(f'{name} must be finite and nonnegative.')
+        if self.min_aspect_ratio < 1 or self.max_circularity > 1:
+            raise ValueError('Aspect ratio must be at least 1 and circularity must be between 0 and 1.')
+        if not isinstance(self.exclude_dots, bool) or not isinstance(self.exclude_nonfibrous, bool):
+            raise ValueError('Morphological exclusion options must be true or false.')
         if self.max_diameter_nm < self.min_diameter_nm:
             raise ValueError('Maximum diameter must be at least the minimum diameter.')
         if self.crossing_policy not in ('review', 'exclude'):
@@ -58,13 +69,14 @@ def apply_selection(table, filters):
     excluded = boundary_rows(result)
     result.loc[excluded, ['length_um', 'mean_diameter_um', 'diameter_sd_um']] = np.nan
     result['length_excluded'] = below_minimum_length(result.length_um.to_numpy(dtype=float), filters.min_length_um)
-    payload = json.dumps(filters.parameters(), sort_keys=True, allow_nan=False)
+    settings = filters.parameters()
+    payload = json.dumps(settings, sort_keys=True, allow_nan=False)
     extra = []
     for row in result.to_dict('records'):
         calibration = row.get('calibration_um_per_px')
         if not isinstance(calibration, Real) or not np.isfinite(calibration) or calibration <= 0:
             raise ValueError('Selection requires a verified positive µm/pixel calibration.')
-        boundary = row.get('boundary_excluded', False) or row.get('border_touch', False)
+        boundary = row.get('boundary_excluded', row.get('border_touch', False))
         length, diameter = row['length_um'], row['mean_diameter_um']
         area = row['area_px'] * calibration**2
         width = diameter / calibration
@@ -111,6 +123,9 @@ def apply_selection(table, filters):
         if row['length_excluded']:
             hard.append('below_min_length_um')
             category, reasons = 'too_small', [*reasons, 'below_min_length_um']
+        morphology = exclusion_reasons(row, settings) if not boundary else []
+        if morphology and not row['length_excluded']:
+            category, reasons = 'noise', [*reasons, *morphology]
         automatic_category, automatic_reasons = category, reasons.copy()
         manual = row.get('manual_classification')
         override = ''
@@ -119,7 +134,7 @@ def apply_selection(table, filters):
         elif manual == 'accepted' and not hard:
             category, reasons = 'accepted', []
             if automatic_category != 'accepted':
-                override = 'manual_override_' + automatic_category
+                override = 'manual_override_morphology' if morphology else 'manual_override_' + automatic_category
         if row['length_excluded']:
             category, reasons = automatic_category, automatic_reasons
         if boundary:
@@ -132,6 +147,9 @@ def apply_selection(table, filters):
         if manual == 'accepted' and not accepted:
             requires_review = True
         extra.append(dict(selection_category=category, automatic_category=automatic_category,
+                          morphology_reason=';'.join(morphology),
+                          morphology_excluded=bool(morphology and not accepted),
+                          morphology_override_available=bool(morphology and not hard),
                           automatic_exclusion_reason=';'.join(automatic_reasons),
                           exclusion_reason=';'.join(reasons), quality_flags=';'.join(dict.fromkeys(quality)),
                           selection_override=override, area_um2=float(area), mean_width_px=float(width),
@@ -143,12 +161,12 @@ def apply_selection(table, filters):
                           included_in_measurement_statistics=accepted,
                           measurement_status='unavailable' if not finite else 'partial_or_flagged'
                           if hard or row.get('border_touch', False) else 'measurable'))
-    for name in ('selection_category', 'automatic_category', 'automatic_exclusion_reason', 'exclusion_reason',
+    for name in ('morphology_reason', 'morphology_excluded', 'morphology_override_available', 'selection_category', 'automatic_category', 'automatic_exclusion_reason', 'exclusion_reason',
                  'quality_flags', 'selection_override', 'area_um2', 'mean_width_px', 'mean_diameter_nm',
                  'diameter_sd_nm', 'filter_thresholds', 'requires_manual_review', 'classification',
                  'review_status', 'included_in_measurement_statistics', 'measurement_status'):
         result[name] = pd.Series([row[name] for row in extra], index=result.index,
-                                 dtype=bool if name in ('requires_manual_review', 'included_in_measurement_statistics') else None)
+                                 dtype=bool if name in ('morphology_excluded', 'morphology_override_available', 'requires_manual_review', 'included_in_measurement_statistics') else None)
     return result
 
 
@@ -166,6 +184,7 @@ def select_baseline(baseline, filters):
              'accepted_isolated_count':int((~selected.border_touch.astype(bool)).sum()),
              'accepted_pending_measurement_count':0,'review_required_count':len(table)-len(selected),
              'length_excluded_count':int(table.length_excluded.sum()),
+             'morphology_excluded_count':int(table.morphology_excluded.sum()),
              'manual_reviewed_count':0,'accepted_mean_length_um':float(selected.length_um.mean()),
              'accepted_mean_diameter_um':float(selected.mean_diameter_um.mean()),
              'selection_categories':{category:int(table.selection_category.eq(category).sum()) for category in CATEGORIES}}

@@ -7,7 +7,7 @@ const originalCanvas=$('original-image'),originalCtx=originalCanvas.getContext('
 const originalViewport=$('original-viewport'),preview=$('outline-preview'),previewCtx=preview.getContext('2d');
 const zoom=$('zoom');
 const APPROVED_RGB=[0,255,0],REJECTED_RGB=[255,0,0],OVERLAY_OPACITY=.6;
-const ACTIVE_REVIEW_RGB=[0,240,255];
+const ACTIVE_REVIEW_RGB=[45,125,255], AMBIGUOUS_RGB=[255,223,0];
 let args=null,state=null,assets=null,committedKey=null,objects=new Map(),origin='*',generation=0,ready=false,fit=1,down=null,lastHeight=0;
 let activeMask=null;
 // Streamlit may replace an iframe during reruns. Keep the queue and decoded
@@ -54,7 +54,7 @@ function controls(){
   $('diagnostic-panel').hidden=!state?.diagnostics;
 }
 function visible(obj){return obj && (!obj.length_excluded || state.showShort) && (state.viewMode==='all' ||
-  (state.viewMode==='hide_auto' ? obj.accepted || obj.manual!==null : obj.needs_review));}
+  (state.viewMode==='hide_auto' ? !obj.morphology_excluded && !obj.locked_exclusion && (obj.accepted || obj.manual!==null) : obj.needs_review && !obj.morphology_excluded));}
 function selectable(obj){return visible(obj) && !obj.locked_exclusion && (!state.guided || obj.guided_eligible);}
 function nextReviewId(after=null,direction=1,exclude=null){
   const ids=Array.from(objects.values()).filter(o=>selectable(o) && o.manual===null && o.fiber_id!==exclude)
@@ -84,7 +84,8 @@ function projected(){
     const obj=result.get(event.fiber_id);
     if(obj && ['accept','reject'].includes(event.action)){
       obj.manual=event.action==='accept'?'accepted':'rejected';
-      obj.approved=event.action==='accept';
+      if(event.action==='accept' && obj.can_accept)obj.morphology_excluded=false;
+      obj.approved=event.action==='accept' && !obj.morphology_excluded;
       obj.accepted=event.action==='accept' && obj.can_accept;
       obj.category=obj.accepted?'accepted':event.action==='reject'?'rejected':obj.automatic_category;
       obj.reason=obj.accepted?'':event.action==='reject'?'manual_rejection':obj.automatic_reason;
@@ -125,7 +126,7 @@ function updateMetadata(){
     ' · Sample positions unavailable for this saved outline':'';
   $('measurement').hidden=!showMeasurement;
   $('measurement').textContent=showMeasurement?
-    `Fiber ${selected.fiber_id} · Length ${format(selected.length_um)} · Approx. mean diameter ${format(selected.mean_diameter_um)} · ${selected.diameter_samples} diameter samples${sampleNote}`:'';
+    `Fiber ${selected.fiber_id} · Length ${format(selected.length_um)} · Approx. mean diameter ${format(selected.mean_diameter_um)} · ${selected.diameter_samples} diameter samples${sampleNote}${selected.shape_details?' · '+selected.shape_details:''}`:'';
   points();controls();height();
 }
 function intersects(a,b){return a[0]<b[2] && b[0]<a[2] && a[1]<b[3] && b[1]<a[3];}
@@ -140,8 +141,8 @@ function paintRect(rect){
     if(!id)continue;
     const obj=objects.get(id);if(!visible(obj))continue;
     const p=(row*width+col)*4;
-    const color=obj.approved?APPROVED_RGB:REJECTED_RGB;
-    const opacity=obj.locked_exclusion?1:OVERLAY_OPACITY;
+    const color=obj.approved?APPROVED_RGB:obj.needs_review && obj.manual===null && !obj.morphology_excluded?AMBIGUOUS_RGB:REJECTED_RGB;
+    const opacity=obj.locked_exclusion || obj.morphology_excluded?1:OVERLAY_OPACITY;
     for(let channel=0;channel<3;channel++)
       pixels[p+channel]=Math.round((1-opacity)*pixels[p+channel]+opacity*color[channel]);
   }
@@ -168,7 +169,7 @@ function reconcile(previous){
   const changed=new Set();
   for(const [id,obj] of objects){const old=previous.get(id);
     if(!old || old.approved!==obj.approved || old.accepted!==obj.accepted || old.measurable!==obj.measurable ||
-       old.manual!==obj.manual || old.needs_review!==obj.needs_review || old.locked_exclusion!==obj.locked_exclusion ||
+       old.manual!==obj.manual || old.needs_review!==obj.needs_review || old.locked_exclusion!==obj.locked_exclusion || old.morphology_excluded!==obj.morphology_excluded ||
        // Confirmation must repaint even if the optimistic decision already
        // matches: a missed provisional draw must never become the saved view.
        old.saved_event!==obj.saved_event)changed.add(id);}
@@ -204,12 +205,12 @@ function points(){
   canvas.dataset.guidedReview=String(state.guided);
   canvas.dataset.activeFiberId=active && state.guided?String(state.selected):'';
   preview.dataset.activeFiberId=canvas.dataset.activeFiberId;
-  if(active && state.guided){
+  if(active && (state.guided || objects.get(state.selected).morphology_excluded)){
     const mask=reviewMask(state.selected);
     if(mask){
       previewCtx.save();
       // A small white halo gives thin/dark masks contrast at any display scale.
-      // The cyan fill follows the measured mask, including occluded pixels.
+      // The blue fill follows the measured mask, including occluded pixels.
       previewCtx.shadowColor='#fff';previewCtx.shadowBlur=3/scale;
       previewCtx.drawImage(mask.surface,mask.x,mask.y);
       previewCtx.shadowBlur=0;
@@ -230,7 +231,7 @@ function points(){
   }else if(active){
     const b=assets.bounds.get(state.selected),pad=3/scale;
     if(b){
-      previewCtx.save();previewCtx.lineWidth=3/scale;previewCtx.strokeStyle='#000';
+      previewCtx.save();previewCtx.lineWidth=3/scale;previewCtx.strokeStyle='#2d7dff';
       previewCtx.strokeRect(b[0]-pad,b[1]-pad,b[2]-b[0]+2*pad,b[3]-b[1]+2*pad);
       previewCtx.lineWidth=1/scale;previewCtx.strokeStyle='#fff';previewCtx.setLineDash([4/scale,4/scale]);
       previewCtx.strokeRect(b[0]-pad,b[1]-pad,b[2]-b[0]+2*pad,b[3]-b[1]+2*pad);previewCtx.restore();
@@ -362,7 +363,8 @@ canvas.onpointerup=e=>{
   diagnostic('click',{button,mode:state.mode,client_xy:[e.clientX,e.clientY],image_xy:[x,y],
     fiber_id:id,approved_before:obj?.approved??false});
   if(visible(obj) && !selectable(obj)){
-    state.exclusionNotice=`Fiber ${id} · ${obj.locked_exclusion || 'Available in free-form inspection'}`;
+    state.exclusionNotice=`Fiber ${id} · ${obj.locked_exclusion || obj.morphology_reason || 'Available in free-form inspection'}`;
+    if(obj.shape_details)state.exclusionNotice+=' · '+obj.shape_details;
     status(state.exclusionNotice);return;
   }
   state.exclusionNotice='';
@@ -371,7 +373,7 @@ canvas.onpointerup=e=>{
     syncSelection();
     status('No visible detected object at that pixel. Selection cleared; background never selects a neighbor.');return;
   }
-  if(state.guided && state.selected!==id && (button===0 || button===2)){
+  if((state.guided || obj.morphology_excluded) && state.selected!==id && (button===0 || button===2)){
     state.selected=id;state.reviewInitialized=true;focusSelected();updateMetadata();syncSelection();return;
   }
   const action=button===2?'reject':state.clickMode==='toggle' && obj.approved?'reject':'accept';
@@ -383,7 +385,8 @@ canvas.onpointermove=e=>{
   const x=Math.floor((e.clientX-box.left)*canvas.width/box.width);
   const y=Math.floor((e.clientY-box.top)*canvas.height/box.height);
   const obj=objects.get(assets.labels[y*assets.width+x]);
-  canvas.title=visible(obj) && obj.locked_exclusion?`Fiber ${obj.fiber_id} · ${obj.locked_exclusion}`:'';
+  const reason=obj?.locked_exclusion || obj?.morphology_reason;
+  canvas.title=visible(obj) && reason?`Fiber ${obj.fiber_id} · ${reason} · ${obj.shape_details}`:'';
 };
 canvas.onkeydown=e=>{
   if(!state?.shortcuts || !ready)return;

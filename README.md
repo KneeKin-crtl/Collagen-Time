@@ -91,6 +91,9 @@ range (150–335 nm initially, **disabled by default**), minimum length in µm, 
 **Minimum Fiber Length (nm)** defaults to **200 nm** and updates the current
 image as soon as you change it. Values below 200 nm are supported. Set it to
 0 to turn off length screening while keeping the other eligibility checks.
+**Fiber Morphology and Exclusion Criteria** adds adjustable mask-shape screening
+and preserves coherent curved traces. The QC archive records shape exclusions
+and manual overrides in `morphology_exclusions.csv`.
 The three-pixel default mean-width screen is configurable and does not establish
 optical resolution. All detections, raw measurements and QC flags remain available.
 See [selection, review controls and performance](docs/fiber-selection.md) and

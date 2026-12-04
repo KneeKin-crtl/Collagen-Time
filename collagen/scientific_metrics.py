@@ -150,7 +150,7 @@ def evaluate_instances(analysis, reference, iou_threshold=.5):
     for i,obj in enumerate(scorable):
         j=matched.get(i);fid=int(pred_ids[j]) if j is not None else None
         row=rows_by_id.loc[fid] if fid is not None else None
-        available = row is not None and not row.get('length_excluded', False)
+        available = row is not None and not (row.get('length_excluded', False) or row.get('morphology_excluded', False))
         included = available and bool(row.get('included_in_measurement_statistics', row.review_status=='accepted'))
         decision='not_detected' if row is None else 'measurement_included' if included else 'review_required'
         confusion.loc[obj['category'],decision]+=1

@@ -7,13 +7,14 @@ from .preprocessing import preprocess
 from .segmentation import ThresholdSegmenter, segmentation_parameters
 from .detection import detect
 from .geometry import measure
+from .morphology import DEFAULTS, FIELDS, exclusion_reasons, shape_features
 from .quality import classify, counted_candidates
 from .visualization import annotate
 from .exclusions import (MINIMUM_FIBER_LENGTH_NM, below_minimum_length, boundary_metadata,
                          boundary_rows, overlap_pixels, validate_regions)
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 
-COLUMNS = ["image_id", "fiber_id", "calibration_um_per_px", "area_px", "length_um", "mean_diameter_um", "diameter_sd_um", "diameter_samples", "endpoints", "border_touch", "boundary_excluded", "boundary_distance_px", "boundary_sides", "crossing_merge", "review_status", "qc_flags", "diameter_method", "excluded_region", "exclusion_overlap_px"]
+COLUMNS = ["image_id", "fiber_id", "calibration_um_per_px", "area_px", "length_um", "mean_diameter_um", "diameter_sd_um", "diameter_samples", "endpoints", "border_touch", "boundary_excluded", "boundary_distance_px", "boundary_sides", "crossing_merge", "review_status", "qc_flags", "diameter_method", "excluded_region", "exclusion_overlap_px", *FIELDS]
 DISTANCE_FIELDS = ['length', 'mean_diameter', 'diameter_sd']
 PIXEL_COLUMNS = [c.replace('_um', '_px') for c in COLUMNS if c != 'calibration_um_per_px']
 
@@ -48,7 +49,9 @@ class PixelAnalysis:
 
 
 def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=20,
-                   exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0):
+                   exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0, *, exclude_boundary=True):
+    if not isinstance(exclude_boundary, bool):
+        raise ValueError('Boundary exclusion must be true or false.')
     if min_area < 1:
         raise ValueError("Minimum area must be positive.")
     if not np.isfinite(exclusion_px) or exclusion_px < 0:
@@ -63,7 +66,7 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
     restored_boundary_pixels = 0
     # Remember complete boundary components from before opening/closing.
     # Opening can erase a narrow connection to the edge or split the candidate.
-    if isinstance(segmenter, ThresholdSegmenter) and (segmenter.opening_radius or segmenter.closing_radius):
+    if exclude_boundary and isinstance(segmenter, ThresholdSegmenter) and (segmenter.opening_radius or segmenter.closing_radius):
         raw = segmenter.threshold_mask(gray)
         strip = boundary_margin_px + 1
         raw_labels, _ = detect(raw)
@@ -82,7 +85,7 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
     for region in regions:
         component = region.image
         y0, x0, y1, x1 = region.bbox
-        boundary = boundary_metadata(region.bbox, mask.shape, boundary_margin_px)
+        boundary = boundary_metadata(region.bbox, mask.shape, boundary_margin_px, enabled=exclude_boundary)
         excluded = boundary['boundary_excluded']
         if excluded:
             # Keep the full component for the audit overlay and skip geometry.
@@ -93,6 +96,8 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
         else:
             m = measure(component, 1.0, exclusion_px)
             flags, status = classify(m, False, region.area, min_area)
+            if boundary['border_touch']:
+                flags.append('boundary_contact_included_by_policy')
         overlap = overlap_pixels(component, region.bbox, regions_to_exclude) if regions_to_exclude else 0
         if overlap:
             # Preserve the entire candidate; cutting it would fabricate endpoints.
@@ -105,7 +110,7 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
                          endpoints=json.dumps([[int(x + x0), int(y + y0)] for y, x in m['endpoints']]),
                          crossing_merge=bool(m['junctions']), review_status=status,
                          qc_flags=';'.join(flags), diameter_method='' if excluded else '2x_distance_transform_approximation',
-                         excluded_region=bool(overlap), exclusion_overlap_px=overlap, **boundary))
+                         excluded_region=bool(overlap), exclusion_overlap_px=overlap, **boundary, **shape_features(component, m, region)))
         objects.append((region.label, component if excluded else m['skeleton'],
                         region.centroid, status == 'accepted', (y0, x0)))
         if excluded:
@@ -118,6 +123,7 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
         'segmentation': segmentation_parameters(segmenter),
         'boundary_margin_px': boundary_margin_px,
         'restored_boundary_pixels': restored_boundary_pixels,
+        'exclude_boundary': exclude_boundary,
         'sigma_px': float(sigma), 'min_area_px': int(min_area), 'endpoint_exclusion_px': float(exclusion_px),
         'exclusion_regions_xyxy': [list(r) for r in regions_to_exclude],
         'exclusion_policy': 'intersecting candidates retained and flagged; excluded from accepted statistics',
@@ -141,11 +147,15 @@ def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMU
     table['baseline_review_status'] = table.review_status
     table['length_excluded'] = below_minimum_length(table.length_um.to_numpy(dtype=float),
                                                     min_length_nm / 1000)
-    table.loc[table.length_excluded, 'review_status'] = 'review_required'
+    table['morphology_reason'] = [';'.join(exclusion_reasons(row, DEFAULTS)) if not row['boundary_excluded'] else ''
+                                  for row in table.to_dict('records')]
+    table['morphology_excluded'] = table.morphology_reason.ne('')
+    table.loc[table.length_excluded | table.morphology_excluded, 'review_status'] = 'review_required'
     accepted = table[counted_candidates(table)]
     summary = {'candidate_count': len(table), 'accepted_isolated_count': len(accepted),
                'review_required_count': len(table) - len(accepted),
                'length_excluded_count': int(table.length_excluded.sum()),
+               'morphology_excluded_count': int(table.morphology_excluded.sum()),
                'boundary_excluded_count': int(boundary_rows(table).sum()),
                'excluded_region_count': int(table.excluded_region.sum()),
                'accepted_mean_length_um': float(accepted.length_um.mean()),
@@ -157,7 +167,7 @@ def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMU
     if render:
         from .visualization import EXCLUDED_COLOR
         annotated = pixels.annotated.copy()
-        annotated[np.isin(pixels.labels, table.loc[table.length_excluded, 'fiber_id'])] = EXCLUDED_COLOR
+        annotated[np.isin(pixels.labels, table.loc[table.length_excluded | table.morphology_excluded, 'fiber_id'])] = EXCLUDED_COLOR
         annotated = composite_id_layer(annotated, fiber_id_layer(pixels.labels, id_labels))
     return Analysis(pixels.original, pixels.mask, pixels.labels, annotated, table, summary, parameters,
                     centerlines=getattr(pixels,'centerlines',{}), id_labels=id_labels,
@@ -177,9 +187,9 @@ def ensure_annotation(result):
 
 
 def analyze(image, calibration, image_id="image", segmenter=None, sigma=0.0, min_area=20,
-            exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0, *, min_length_nm=MINIMUM_FIBER_LENGTH_NM):
+            exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0, *, min_length_nm=MINIMUM_FIBER_LENGTH_NM, exclude_boundary=True):
     if calibration is None or not np.isfinite(calibration) or calibration <= 0:
         raise ValueError('Enter a verified, finite, positive calibration in µm/pixel.')
     return calibrate_analysis(analyze_pixels(image, image_id, segmenter, sigma, min_area,
-                                           exclusion_px, exclusion_regions, boundary_margin_px), calibration,
+                                           exclusion_px, exclusion_regions, boundary_margin_px, exclude_boundary=exclude_boundary), calibration,
                               min_length_nm=min_length_nm)

@@ -20,6 +20,24 @@ def skeleton_graph(skeleton):
     return graph
 
 
+def directional_coherence(graph, first):
+    """Mean agreement between nearby trace chords, independent of global bend."""
+    path = [first]
+    previous = None
+    while True:
+        following = next((point for point in graph[path[-1]] if point != previous), None)
+        if following is None:
+            break
+        previous = path[-1]
+        path.append(following)
+    points = np.asarray(path)
+    if len(points) < 9:
+        return 1.
+    chords = points[4:] - points[:-4]
+    chords = chords / np.linalg.norm(chords, axis=1)[:, None]
+    return float(np.mean(np.sum(chords[4:] * chords[:-4], axis=1)))
+
+
 def measure(mask, calibration, exclusion_px=2.0):
     if not np.isfinite(calibration) or calibration <= 0:
         raise ValueError("Calibration must be finite and positive.")
@@ -55,6 +73,7 @@ def measure(mask, calibration, exclusion_px=2.0):
         diameter_points = np.argwhere(reliable).astype(np.int32)
     return {"skeleton": skeleton, "endpoints": endpoints, "junctions": junctions,
             "isolated": isolated, "length_um": length,
+            "directional_coherence": directional_coherence(graph, endpoints[0]) if isolated else None,
             "mean_diameter_um": float(diameters.mean()) if diameters.size else np.nan,
             "diameter_sd_um": float(diameters.std(ddof=0)) if diameters.size else np.nan,
             "diameter_samples": int(diameters.size), "diameter_points": diameter_points}

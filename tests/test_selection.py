@@ -178,10 +178,10 @@ def test_invalid_length_threshold_is_rejected(threshold):
 
 def test_previously_short_fiber_is_reviewable_after_lowering_threshold(tmp_path):
     image = np.zeros((80, 120), np.uint8)
-    image[10:15, 15:30] = 255
+    image[10:15, 15:37] = 255
     image[30:35, 15:70] = 255
     image[55:60, :50] = 255
-    baseline = analyze(image, .01, 'short.tiff')
+    baseline = analyze(image, .007, 'short.tiff')
     assert baseline.summary['length_excluded_count'] == baseline.summary['boundary_excluded_count'] == 1
     filters = SelectionFilters()
     store = FeedbackStore(tmp_path)

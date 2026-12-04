@@ -558,11 +558,11 @@ def test_live_minimum_length_reuses_calibration_and_geometry(uploads):
     from collagen.pipeline import analyze_pixels
 
     image = np.zeros((90, 140), np.uint16)
-    image[20:25, 15:30] = 45000
+    image[20:25, 15:37] = 45000
     image[45:50, 30:100] = 45000
     uploads['image'] = ('short-fibers.tiff', image_bytes(image))
     with patch('collagen.pipeline.analyze_pixels', wraps=analyze_pixels) as geometry:
-        app = submit(AppTest.from_file(APP).run(timeout=30), calibration=.01)
+        app = submit(AppTest.from_file(APP).run(timeout=30), calibration=.007)
         length = widget(app, 'number_input', 'Minimum Fiber Length (nm)')
         assert length.value == 200
         assert app.dataframe[0].value.fiber_id.tolist() == [2]
@@ -577,3 +577,23 @@ def test_live_minimum_length_reuses_calibration_and_geometry(uploads):
         assert widget(app, 'button', 'Mark accepted').disabled
         assert json.loads(app.json[0].value)['length_excluded_count'] == 2
         assert app.session_state['_baseline'] is baseline and geometry.call_count == 1
+
+
+def test_morphology_controls_and_reset_reuse_current_image(uploads):
+    from test_morphology import synthetic_shapes
+
+    uploads['image'] = ('shapes.tiff', image_bytes(synthetic_shapes()))
+    app = submit(AppTest.from_file(APP).run(timeout=30), calibration=.028)
+    assert json.loads(app.json[0].value)['morphology_excluded_count'] == 2
+    baseline = app.session_state['_baseline']
+    widget(app, 'checkbox', 'Automatic dot-like structure exclusion').uncheck().run(timeout=30)
+    assert app.session_state['_baseline'] is baseline
+    assert json.loads(app.json[0].value)['morphology_excluded_count'] == 1
+    widget(app, 'checkbox', 'Automatic non-fibrous structure exclusion').uncheck().run(timeout=30)
+    assert json.loads(app.json[0].value)['morphology_excluded_count'] == 0
+    widget(app, 'checkbox', 'Automatic image-border exclusion').uncheck().run(timeout=30)
+    assert json.loads(app.json[0].value)['boundary_excluded_count'] == 0
+    widget(app, 'button', 'Reset morphology defaults').click().run(timeout=30)
+    assert not app.exception and not app.error
+    summary = json.loads(app.json[0].value)
+    assert summary['boundary_excluded_count'] == 1 and summary['morphology_excluded_count'] == 2

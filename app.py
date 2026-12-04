@@ -8,7 +8,8 @@ from collagen.pipeline import analyze_pixels, calibrate_analysis, ensure_annotat
 from collagen.segmentation import ThresholdSegmenter
 from collagen.exclusions import (MINIMUM_FIBER_LENGTH_NM, automatic_exclusion_rows,
                                  suggest_scale_bar_region, validate_regions)
-from collagen.export import boundary_exclusion_log, csv_bytes, length_exclusion_log, result_archive
+from collagen.export import boundary_exclusion_log, csv_bytes, length_exclusion_log, morphology_log, result_archive
+from collagen.morphology import DEFAULTS as MORPHOLOGY_DEFAULTS
 from collagen.validation import comparison_report
 from collagen.workbook import import_workbook, workbook_summary, image_manifest
 from collagen.resources import asset_path
@@ -30,7 +31,8 @@ def cached_pixels(data, filename, settings):
     image, _ = load_preview(data, filename)
     return analyze_pixels(image, filename, ThresholdSegmenter(**settings['segmentation']),
                           settings['sigma'], settings['min_area'], settings['exclusion_px'],
-                          settings['exclusion_regions'], settings.get('boundary_margin_px', 0))
+                          settings['exclusion_regions'], settings.get('boundary_margin_px', 0),
+                          exclude_boundary=settings.get('exclude_boundary', True))
 
 
 st.set_page_config(page_title='Collagen Fiber Analyzer', page_icon=str(asset_path('collagen.png')), layout='wide')
@@ -57,9 +59,23 @@ if st.session_state.get('request', {}).get('image_key') != image_key:
     st.session_state.pop('fiber_details', None)
 with st.sidebar:
     st.subheader('Processing settings')
-    minimum_length_nm = st.number_input('Minimum Fiber Length (nm)', min_value=0.,
-                                        value=MINIMUM_FIBER_LENGTH_NM, step=10., format='%.3f',
-                                        help='Use 0 to turn off length screening. Changes apply to the current calibrated results.')
+    with st.expander('Fiber Morphology and Exclusion Criteria', expanded=True):
+        morphology_defaults = {**MORPHOLOGY_DEFAULTS, 'exclude_boundary': True,
+                               'minimum_length_nm': MINIMUM_FIBER_LENGTH_NM}
+        st.button('Reset morphology defaults', on_click=st.session_state.update, args=(morphology_defaults,))
+        minimum_length_nm = st.number_input('Minimum Fiber Length (nm)', min_value=0., value=MINIMUM_FIBER_LENGTH_NM,
+                                            step=10., format='%.3f', key='minimum_length_nm',
+                                            help='Use 0 to turn off length screening.')
+        shape_settings = dict(
+            min_aspect_ratio=st.number_input('Minimum aspect ratio', min_value=1., value=2., key='min_aspect_ratio'),
+            max_circularity=st.number_input('Maximum circularity', 0., 1., .75, .05, key='max_circularity'),
+            min_length_to_width=st.number_input('Minimum fiber length-to-width ratio', min_value=0.,
+                                                value=3., key='min_length_to_width'),
+            exclude_dots=st.checkbox('Automatic dot-like structure exclusion', True, key='exclude_dots'),
+            exclude_nonfibrous=st.checkbox('Automatic non-fibrous structure exclusion', True, key='exclude_nonfibrous'))
+        exclude_boundary = st.checkbox('Automatic image-border exclusion', True, key='exclude_boundary',
+                                       help='When disabled, visible traces at the edge may have partial lengths.')
+        st.caption('Shape defaults are starting values for tuning. Shape and length changes apply to the current image.')
     st.caption('Configure the original image, then submit analysis.')
     with st.form('analysis_controls'):
         with st.expander('Image Calibration', expanded=True):
@@ -148,10 +164,11 @@ if submitted:
 request = st.session_state.get('request')
 if request is not None and image is not None and request['image_key'] == image_key:
     try:
-        baseline_request = {k:request[k] for k in ('image_key','calibration','settings')}
+        settings = {**request['settings'], 'exclude_boundary': exclude_boundary}
+        baseline_request = dict(image_key=image_key, calibration=request['calibration'], settings=settings)
         if st.session_state.get('_baseline_request') != baseline_request:
             with st.spinner('Analyzing image…'):
-                pixels = cached_pixels(data, upload.name, request['settings'])
+                pixels = cached_pixels(data, upload.name, settings)
                 st.session_state['_baseline'] = calibrate_analysis(pixels, request['calibration'], render=False)
                 st.session_state['_baseline_request'] = baseline_request
         result = st.session_state['_baseline']
@@ -160,7 +177,7 @@ if request is not None and image is not None and request['image_key'] == image_k
                                  scale_bar_review=request['scale_bar_review'])
         if minimum_length_nm is None:
             raise ValueError('Enter a nonnegative minimum fiber length in nm.')
-        selection = {**request.get('selection_filters', {}), 'min_length_um': minimum_length_nm / 1000}
+        selection = {**request.get('selection_filters', {}), **shape_settings, 'min_length_um': minimum_length_nm / 1000}
         filters = SelectionFilters(**selection)
         if filters.research_range_enabled and filters.min_diameter_nm / (request['calibration']*1000) < filters.min_width_px:
             st.warning('Part of the selected diameter range is below your configured reliable mean width in pixels. These dimensions may be unresolved; a range filter cannot establish measurement accuracy.')
@@ -191,6 +208,12 @@ if request is not None and image is not None and request['image_key'] == image_k
                     st.dataframe(length_log, hide_index=True)
                     st.download_button('Download minimum length exclusion log', csv_bytes(length_log),
                                        'length_exclusions.csv', 'text/csv')
+            shape_log = morphology_log(result)
+            if not shape_log.empty:
+                with st.expander(f'Morphology exclusions and overrides ({len(shape_log)})'):
+                    st.dataframe(shape_log, hide_index=True)
+                    st.download_button('Download morphology quality log', csv_bytes(shape_log),
+                                       'morphology_exclusions.csv', 'text/csv')
             if 'included_in_measurement_statistics' in result.table:
                 st.download_button('Download measurable accepted fibers CSV',
                                    csv_bytes(result.table[result.table.included_in_measurement_statistics.astype(bool)]),

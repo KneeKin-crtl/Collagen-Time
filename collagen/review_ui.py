@@ -115,7 +115,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
     guided = st.session_state.get('review-guided-' + key, True)
     view_mode = st.session_state.get('review-view-' + key, 'all')
     ids = ([obj['fiber_id'] for obj in visible_review_objects(result.table, view_mode)]
-           if guided else result.table.loc[~automatic_exclusion_rows(result.table), 'fiber_id'].tolist())
+           if guided else [obj['fiber_id'] for obj in visible_review_objects(result.table, 'all', guided=False)])
     selected = st.session_state.get(selected_key)
     if selected_key not in st.session_state or (policy_changed and selected not in ids):
         st.session_state[selected_key] = next_review_object(result.table, view_mode=view_mode) if guided else None
@@ -206,6 +206,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
     with st.expander('Analysis summary details'):
         st.json(result.summary)
     st.caption(f"Automatically excluded below minimum fiber length: {result.summary['length_excluded_count']}")
+    st.caption(f"Automatically excluded by morphology: {result.summary['morphology_excluded_count']}")
     st.caption(f"Automatically excluded for image boundary contact: {result.summary['boundary_excluded_count']}")
     st.caption(f"Green: {result.summary['review_approved_count']} approved masks · Measured fibers: {result.summary['accepted_measurement_count']}. Green approval and measurement eligibility are separate. CSV review_approved records the highlight; included_in_measurement_statistics records numerical inclusion. Detections and raw measurements are retained.")
     st.caption('Black ID labels identify only measurable accepted fibers and match fiber_id in the CSV opened in Excel. Zoom for dense areas, or hide IDs to inspect boundaries. Click the colored fiber itself to change its review decision.')
@@ -221,7 +222,11 @@ def reviewed_results(baseline, image_name, source_sha, filters=None):
         selected = st.selectbox('Object ID', ids, index=None, key=selected_key, disabled=not ids,
                                 on_change=request_review_selection, args=(selected_key, selection_key))
         st.caption('Use these buttons to confirm an already correct decision as a reviewed training/evaluation example. A click toggle also saves a reviewed example. Each object is one detected mask; connected fibers may share a mask until individually outlined.')
-        st.caption('The selected Object ID shares the main viewer target. Guided review highlights that mask in cyan and shows its measurement geometry and advances to the next unreviewed object after acceptance or rejection. Turn Guided review off for free-form inspection or outline repair. The cyan highlight is temporary and never exported.')
+        st.caption('The selected Object ID shares the main viewer target. Guided review highlights that mask in blue and shows its measurement geometry and advances to the next unreviewed object after acceptance or rejection. Turn Guided review off for free-form inspection or outline repair. The blue highlight is temporary and never exported.')
+        if selected is not None:
+            selected_row = result.table.loc[result.table.fiber_id.eq(selected)].iloc[0]
+            if selected_row.get('morphology_excluded'):
+                st.caption('Mark accepted records a morphology override. Measurement eligibility still requires usable geometry and the other configured gates.')
         columns = st.columns(4)
         accept = columns[0].button('Mark accepted', disabled=selected is None)
         reject = columns[1].button('Mark rejected', disabled=selected is None)

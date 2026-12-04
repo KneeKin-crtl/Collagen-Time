@@ -18,19 +18,20 @@ def below_minimum_length(length_um, minimum_um):
 
 def automatic_exclusion_rows(table):
     excluded = boundary_rows(table)
-    if 'length_excluded' in table:
-        excluded |= table.length_excluded.fillna(False).astype(bool)
+    for column in ('length_excluded', 'morphology_excluded'):
+        if column in table:
+            excluded |= table[column].fillna(False).astype(bool)
     return excluded
 
 
 
-def boundary_metadata(bbox, shape, margin):
+def boundary_metadata(bbox, shape, margin, *, enabled=True):
     """A tight component box records the closest occupied pixel to each edge."""
     y0, x0, y1, x1 = bbox
     height, width = shape[:2]
     distances = {'top': y0, 'bottom': height - y1, 'left': x0, 'right': width - x1}
     distance = min(distances.values())
-    return dict(border_touch=distance == 0, boundary_excluded=distance <= margin,
+    return dict(border_touch=distance == 0, boundary_excluded=enabled and distance <= margin,
                 boundary_distance_px=distance,
                 boundary_sides=';'.join(side for side, gap in distances.items() if gap <= margin))
 
@@ -39,7 +40,7 @@ def boundary_rows(table):
     """Include older records that predate the configurable margin."""
     contact = table['border_touch'].fillna(False).astype(bool)
     if 'boundary_excluded' in table:
-        contact |= table['boundary_excluded'].fillna(False).astype(bool)
+        contact = table['boundary_excluded'].where(table['boundary_excluded'].notna(), contact).astype(bool)
     return contact
 
 
