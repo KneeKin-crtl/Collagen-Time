@@ -2,7 +2,7 @@
 
 **Guided review** is on by default. In Review mode, the first visible object
 without a saved human label becomes the active target. Its exact segmentation
-mask is highlighted in cyan with a small white halo for contrast.
+mask is highlighted in blue with a small white halo for contrast.
 Only this one object receives the temporary highlight. The toolbar names the
 same ID, and the Object ID dropdown shares the cursor. The viewer displays
 calibrated length, approximate mean diameter, and diameter sample count for
@@ -18,7 +18,7 @@ guided review selects it for inspection before a decision. Guided review moves t
 ID in ascending order, wrapping only among unreviewed objects. A queued decision
 captures its own target ID before the cursor moves. A failed save restores the
 failed object's target and confirmed decision. Once no unreviewed objects remain
-in the current view, the cursor and cyan layer clear and Accept/Reject disable;
+in the current view, the cursor and blue layer clear and Accept/Reject disable;
 Next never silently falls back to already reviewed objects in Guided review.
 
 Next (N/P or arrow keys) and explicit Object ID choices can change the cursor
@@ -26,7 +26,7 @@ without saving a correction or creating a training example. The cursor is displa
 state, not a measurement or a stored classification. Filter changes keep a visible
 target, or choose a visible unreviewed replacement when the target is hidden.
 Clicking background clears the target without choosing a neighbor. Press Next
-to resume. Entering Outline mode clears the cyan layer; returning to Review mode
+to resume. Entering Outline mode clears the blue layer; returning to Review mode
 selects an unreviewed target again. Turn Guided review off to use the previous
 free-form inspection/outline-repair workflow and its dashed selection bounds.
 
@@ -51,7 +51,7 @@ free-form inspection/outline-repair workflow and its dashed selection bounds.
   Accepted/rejected event payloads carry the next cursor separately from the
   object's immutable decision target.
 - `data-active-fiber-id` on the main and preview canvases exposes the exact visual
-  target for browser verification. The cyan layer never changes the original
+  target for browser verification. The blue layer never changes the original
   canvas, green/red decision canvas, segmentation labels, ID layouts or exports.
 
 The highlight is **steady, not animated**. There are no blink timers or animation

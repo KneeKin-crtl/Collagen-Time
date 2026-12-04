@@ -111,9 +111,18 @@ def editor_objects(table):
     for row,approved in zip(table.to_dict('records'),review_approved_candidates(table)):
         if not row.get('visible_in_overlay',True):
             continue
-        boundary = bool(row.get('boundary_excluded', False) or row.get('border_touch', False))
+        boundary = bool(row.get('boundary_excluded', row.get('border_touch', False)))
         short = bool(row.get('length_excluded', False))
         exclusion = BOUNDARY_REASON if boundary else LENGTH_REASON if short else None
+        morphology = row.get('morphology_reason', '')
+        measurements = []
+        if morphology or exclusion:
+            for key, label in [('aspect_ratio', 'Aspect ratio'), ('circularity', 'Circularity'),
+                               ('length_to_width', 'Length-to-width'), ('directional_coherence', 'Local coherence')]:
+                value = row.get(key)
+                measurements.append(f'{label} {value:.2f}' if pd.notna(value) else f'{label} unavailable')
+            continuous = 'yes' if row.get('continuous_centerline') is True else 'no'
+            measurements.append(f'Continuous centerline {continuous}')
         category=row.get('selection_category','accepted' if row['review_status']=='accepted' else 'ambiguous')
         automatic=row.get('automatic_category',category)
         manual=row.get('manual_classification')
@@ -135,6 +144,9 @@ def editor_objects(table):
         objects.append(dict(fiber_id=int(row['fiber_id']), accepted=row['review_status']=='accepted',
                             approved=bool(approved),
                             length_excluded=short,
+                            morphology_excluded=bool(row.get('morphology_excluded', False)),
+                            morphology_reason=morphology,
+                            shape_details=' · '.join(measurements),
                             locked_exclusion=exclusion,
                             guided_eligible=not exclusion and automatic == 'accepted',
                             measurable=bool(finite and not hard),
@@ -145,7 +157,7 @@ def editor_objects(table):
                             category=category, automatic_category=automatic,
                             manual=manual if isinstance(manual,str) else None,
                             saved_event=saved_event,
-                            can_accept=not hard and not exclusion,
+                            can_accept=not hard and not exclusion and (not morphology or row.get('morphology_override_available', finite)),
                             automatic_reason=row.get('automatic_exclusion_reason',row.get('qc_flags','')),
                             reason=row.get('exclusion_reason',row.get('qc_flags','')),
                             needs_review=bool(row.get('requires_manual_review',row['review_status']!='accepted')),

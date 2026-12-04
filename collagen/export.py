@@ -6,6 +6,7 @@ import tifffile
 from .visualization import count_overlay, review_overlay
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 from .pipeline import ensure_annotation
+from .morphology import FIELDS
 from .exclusions import (BOUNDARY_REASON, LENGTH_REASON, MINIMUM_FIBER_LENGTH_NM,
                          automatic_exclusion_rows, boundary_rows)
 
@@ -29,6 +30,13 @@ def length_exclusion_log(result):
     return rows.assign(minimum_length_nm=minimum, reason=LENGTH_REASON)
 
 
+def morphology_log(result):
+    table = result.table
+    flagged = table.loc[table.morphology_reason.ne('')] if 'morphology_reason' in table else table.iloc[:0]
+    return flagged.reindex(columns=['image_id', 'fiber_id', *FIELDS, 'morphology_reason',
+                                    'morphology_excluded', 'manual_classification', 'selection_override'])
+
+
 def result_archive(result):
     output = BytesIO()
     ensure_annotation(result)
@@ -47,6 +55,7 @@ def result_archive(result):
         archive.writestr("fibers.csv", csv_bytes(result.table.loc[~automatic_exclusion_rows(result.table)]))
         archive.writestr("boundary_exclusions.csv", csv_bytes(boundary_exclusion_log(result)))
         archive.writestr("length_exclusions.csv", csv_bytes(length_exclusion_log(result)))
+        archive.writestr("morphology_exclusions.csv", csv_bytes(morphology_log(result)))
         archive.writestr('fiber_id_labels.json',json.dumps(id_labels,indent=2,allow_nan=False))
         summary = {k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in result.summary.items()}
         archive.writestr("summary.json", json.dumps(summary, indent=2, allow_nan=False))

@@ -6,6 +6,7 @@ from .quality import counted_candidates, review_approved_candidates
 
 COUNTED_COLOR = (0, 255, 0)
 EXCLUDED_COLOR = (255, 0, 0)
+AMBIGUOUS_COLOR = (255, 223, 0)
 
 
 def display_rgb(image):
@@ -77,7 +78,17 @@ def review_overlay(image, labels, table, opacity=.6):
     """Green #00FF00 approval tint; numerical eligibility remains unchanged."""
     display=table.copy()
     display['review_status']=np.where(review_approved_candidates(table),'accepted','review_required')
-    return count_overlay(image,labels,display,opacity)
+    canvas = count_overlay(image, labels, display, opacity)
+    if 'requires_manual_review' in table:
+        ambiguous = table.requires_manual_review & display.review_status.ne('accepted')
+        if 'manual_classification' in table:
+            ambiguous &= table.manual_classification.isna()
+        ambiguous &= ~automatic_exclusion_rows(table)
+        pixels = np.isin(labels, table.loc[ambiguous, 'fiber_id'])
+        source = display_rgb(image)
+        canvas[pixels] = np.rint((1 - opacity) * source[pixels]
+                                 + opacity * np.asarray(AMBIGUOUS_COLOR)).astype(np.uint8)
+    return canvas
 
 
 def annotate(image, objects, exclusion_regions=()):

@@ -12,6 +12,7 @@ from .exclusions import (BOUNDARY_REASON, LENGTH_REASON, MINIMUM_FIBER_LENGTH_NM
                          boundary_rows, overlap_pixels)
 from .feedback import fingerprint, image_identity, pack_mask, unpack_mask
 from .geometry import measure
+from .morphology import DEFAULTS, FIELDS, exclusion_reasons, shape_features
 from .learning import object_features, predict
 from .pipeline import Analysis, DISTANCE_FIELDS
 from .preprocessing import normalize
@@ -82,12 +83,15 @@ class ReviewSession:
         margin = baseline.parameters.get('boundary_margin_px', 0)
         if margin:
             parameters['boundary_margin_px'] = margin
+        if not baseline.parameters.get('exclude_boundary', True):
+            parameters['exclude_boundary'] = False
         if baseline.parameters.get('restored_boundary_pixels'):
             # The preserved boundary mask may change component IDs. Never reuse
             # decisions keyed to the previous morphology-only segmentation.
             parameters['preserve_boundary_components'] = True
         boundary_ids = baseline.table.loc[boundary_rows(baseline.table), 'fiber_id']
         self.boundary_mask = np.isin(baseline.labels, boundary_ids)
+        self.detected_shape = baseline.table.set_index('fiber_id').reindex(columns=FIELDS).to_dict('index')
         self.analysis_key = fingerprint(self.image_key, parameters)
         if not store.has_analysis(self.analysis_key):
             self.register(parameters, source_sha)
@@ -106,7 +110,8 @@ class ReviewSession:
             mask = b.labels[ys, xs] == fiber_id
             measurement = {k: v for k, v in row.items() if k != 'calibration_um_per_px'}
             measurement['review_status'] = measurement.pop('baseline_review_status', row['review_status'])
-            measurement.pop('length_excluded', None)
+            for name in ('length_excluded', 'morphology_excluded', 'morphology_reason'):
+                measurement.pop(name, None)
             for name in DISTANCE_FIELDS:
                 measurement[name + '_px'] = measurement.pop(name + '_um') / calibration
             yy, xx = np.nonzero(mask)
@@ -162,9 +167,11 @@ class ReviewSession:
                      if self.model and self.objects else None)
         rows = []
         margin = b.parameters.get('boundary_margin_px', 0)
+        boundary_enabled = b.parameters.get('exclude_boundary', True)
         for index, obj in enumerate(self.objects):
             row = dict(obj['measurement'])
-            row.update(boundary_metadata(obj['bbox'], b.original.shape, margin))
+            row.update(self.detected_shape.get(obj['fiber_id'], {}))
+            row.update(boundary_metadata(obj['bbox'], b.original.shape, margin, enabled=boundary_enabled))
             boundary = row['boundary_excluded']
             if obj['kind'] == 'manual' and not boundary:
                 y0, x0, y1, x1 = obj['bbox']
@@ -229,7 +236,7 @@ class ReviewSession:
             row['visible_in_overlay'] = row['fiber_id'] in visible
             finite = all(np.isfinite(row[name]) and row[name] > 0 for name in ('length_um', 'mean_diameter_um'))
             row['measurement_status'] = ('unavailable' if not finite else 'partial_or_flagged'
-                                         if row['border_touch'] or row['crossing_merge'] or row['excluded_region'] else 'measurable')
+                                         if row['boundary_excluded'] or row['crossing_merge'] or row['excluded_region'] else 'measurable')
             row['included_in_measurement_statistics'] = row['classification'] == 'accepted' and row['measurement_status'] == 'measurable'
             row.pop('_centerline_xy', None)
             row.pop('_diameter_points_xy', None)
@@ -239,9 +246,14 @@ class ReviewSession:
         else:
             table['length_excluded'] = below_minimum_length(table.length_um.to_numpy(dtype=float),
                                                           self.minimum_length_um)
-            table.loc[table.length_excluded, 'review_status'] = 'review_required'
-            table.loc[table.length_excluded, 'classification'] = 'rejected'
-            table.loc[table.length_excluded, 'included_in_measurement_statistics'] = False
+            table['morphology_reason'] = [';'.join(exclusion_reasons(row, DEFAULTS)) if not row['boundary_excluded'] else ''
+                                          for row in table.to_dict('records')]
+            override = table.manual_classification.eq('accepted') & table.included_in_measurement_statistics
+            table['morphology_excluded'] = table.morphology_reason.ne('') & ~override
+            excluded = table.length_excluded | table.morphology_excluded
+            table.loc[excluded, 'review_status'] = 'review_required'
+            table.loc[excluded, 'classification'] = 'rejected'
+            table.loc[excluded, 'included_in_measurement_statistics'] = False
         table['review_approved']=review_approved_candidates(table)
         accepted = table.classification.eq('accepted')
         measured = table[table.included_in_measurement_statistics.astype(bool)]
@@ -249,6 +261,7 @@ class ReviewSession:
                        accepted_isolated_count=len(measured), accepted_measurement_count=len(measured),
                        accepted_pending_measurement_count=int(accepted.sum())-len(measured),
                        review_required_count=int((~accepted).sum()),
+                       morphology_excluded_count=int(table.morphology_excluded.sum()),
                        length_excluded_count=int(table.length_excluded.sum()),
                        boundary_excluded_count=int(boundary_rows(table).sum()),
                        excluded_region_count=int(table.excluded_region.sum()),
@@ -363,7 +376,8 @@ class ReviewSession:
         mask, bbox = polygon_mask(points, self.baseline.original.shape)
         y0, x0, y1, x1 = bbox
         b = self.baseline
-        boundary = boundary_metadata(bbox, b.original.shape, b.parameters.get('boundary_margin_px', 0))
+        boundary = boundary_metadata(bbox, b.original.shape, b.parameters.get('boundary_margin_px', 0),
+                                     enabled=b.parameters.get('exclude_boundary', True))
         if (boundary['boundary_excluded']
                 or np.any(mask & self.boundary_mask[y0:y1, x0:x1])):
             raise ValueError(BOUNDARY_REASON)
@@ -390,7 +404,8 @@ class ReviewSession:
                    excluded_region=bool(overlap), exclusion_overlap_px=overlap,
                    centroid_x=float(xx.mean()+x0), centroid_y=float(yy.mean()+y0),
                    _centerline_xy=[[int(x+x0),int(y+y0)] for y,x in np.argwhere(m['skeleton'])],
-                   _diameter_points_xy=(m['diameter_points'] + (y0, x0))[:, ::-1].tolist())
+                   _diameter_points_xy=(m['diameter_points'] + (y0, x0))[:, ::-1].tolist(),
+                   **shape_features(mask, m))
         mask_key = fingerprint(self.image_key, bbox, pack_mask(mask))
         obj = dict(object_key=fingerprint(self.analysis_key, 'manual', uuid.uuid4().hex),
                    mask_key=mask_key, kind='manual', bbox=bbox, mask=mask, measurement=row,

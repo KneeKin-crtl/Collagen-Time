@@ -282,10 +282,10 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     active(1)
     minimum.fill('200');minimum.press('Tab')
     wait_idle();active(1)
-    assert preview_pixel(50,32)[1]>200 and preview_pixel(50,32)[3]>230
+    assert preview_pixel(50,32)[2]>200 and preview_pixel(50,32)[3]>230
     assert preview_pixel(50,75)[3]==0 and preview_pixel(500,500)[3]==0
     pixel=displayed_pixel(50,32)
-    assert min(pixel[1:])>pixel[0]+60, ('Active highlight is not visibly cyan',pixel)
+    assert pixel[2]>max(pixel[:2])+60, ('Active highlight is not visibly blue',pixel)
     expect(editor().locator('#measurement')).to_contain_text('Fiber 1 · Length')
     sample=editor().locator('#outline-preview').evaluate('()=>assets.diameterPoints[1][Math.floor(assets.diameterPoints[1].length/2)]')
     assert all(abs(a-b)<=2 for a,b in zip(preview_pixel(*sample),[255,202,54,255])), sample
@@ -388,7 +388,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     editor().locator('#image').evaluate("()=>{args.context='deliberately-stale-guided-test';}")
     editor().locator('#reject').click();wait_saved();active(1)
     assert states()==before_states
-    # Switching away from review clears the transient cyan layer; returning
+    # Switching away from review clears the transient blue layer; returning
     # chooses the first unreviewed object without changing source measurements.
     editor().locator('#outline').click();active(None)
     editor().locator('#toggle').click();wait_saved();active(1)
@@ -639,8 +639,9 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     expect(editor().locator('#accept')).to_have_text('Accept fiber 1855 (A)')
     expect(editor().locator('#reject')).to_have_text('Reject fiber 1855 (R)')
     high_original=original_pixels()
+    assert color(10,10)==[255,0,0]
     high_before=export_rows('toolbar-before.csv')
-    assert len(high_before)==2033
+    assert [int(row['fiber_id']) for row in high_before]==[1855,2033]
     for action,green in (('reject',False),('accept',True)):
         editor().locator('#image').evaluate('''()=>{
             const original=paintObjects;let skip=true;
@@ -660,7 +661,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
         saved_rows=export_rows('toolbar-'+action+'.csv')
         expected_ids=[int(r['fiber_id']) for r in saved_rows if r['included_in_measurement_statistics']=='True']
         assert [item['fiber_id'] for item in id_labels()]==expected_ids
-        assert saved_rows[1854]['manual_classification']==('accepted' if green else 'rejected')
+        assert saved_rows[0]['manual_classification']==('accepted' if green else 'rejected')
         geometry=('fiber_id','length_um','mean_diameter_um','diameter_sd_um','calibration_um_per_px')
         assert [[r[k] for k in geometry] for r in saved_rows]==[[r[k] for k in geometry] for r in high_before]
         assert original_pixels()==high_original
@@ -685,6 +686,8 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     active(1)
     for expected in (2,1):
         editor().locator('#next').click();wait_saved();active(expected)
+    yellow=color(310,205)
+    assert min(yellow[:2])>yellow[2]+60
     click(310,205);active(1)
     expect(editor().locator('#status')).to_contain_text('Available in free-form inspection')
     assert preview_pixel(310,202)[3]==0
@@ -806,7 +809,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     }''')
     assert centered, 'Zoom did not keep the active outline centered.'
     pixel=displayed_pixel(310,202)
-    assert min(pixel[1:])>pixel[0]+60, ('Zoomed outline target is not visibly cyan',pixel)
+    assert pixel[2]>max(pixel[:2])+60, ('Zoomed outline target is not visibly blue',pixel)
     editor().locator('#reject').click();wait_saved()
     assert (5,'rejected',1) in states() and (4,'accepted',1) in states()
     print('Crossing and overlapping outline retain exact masks, values and decision IDs',flush=True)

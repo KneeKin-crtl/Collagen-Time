@@ -165,3 +165,29 @@ Visual latency runs from `pointerup` to the animation frame after the changed ob
 pixel is observed. Save acknowledgment is a separate metric. No timing assertions
 make normal tests dependent on machine speed. See the recorded before/after report
 in [review-speed-benchmark.md](review-speed-benchmark.md).
+
+## Morphology screening
+
+**Fiber Morphology and Exclusion Criteria** starts with a minimum aspect ratio
+of 2, a maximum circularity of 0.75, and a minimum centerline length-to-width
+ratio of 3. Aspect ratio uses the fitted moment ellipse. Circularity uses a
+Crofton perimeter estimate. Local direction compares successive short chords
+along the connected skeleton. A sufficiently long, coherent trace can pass even
+when the entire mask is compact. Crossings with ambiguous geometry remain
+available for free-form review and outline repair. The defaults are tuning
+values and need independent validation on representative microscopy.
+
+Dot-like and other non-fibrous exclusions have separate switches. Boundary
+exclusion is enabled by default. Turning it off can include visible traces
+that stop at the edge, so those lengths may be partial. The reset button
+restores the default thresholds and all three switches.
+
+The overlay uses green for eligible fibers, red for exclusions, yellow for
+unreviewed ambiguous masks, and blue for the guided target. Click an excluded
+mask to see its reason and shape measurements. Use **Hide automatic exclusions**
+to inspect the image without those masks. In free-form review, select a
+shape-excluded object and explicitly accept it to record an override. Minimum
+length, enabled boundary exclusion, and the reliable-geometry gates still apply.
+The QC archive includes the shape measurements and recorded overrides in
+`morphology_exclusions.csv`. Candidate size alone does not establish biological
+fragmentation.
