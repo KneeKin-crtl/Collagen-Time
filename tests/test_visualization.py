@@ -68,6 +68,7 @@ def test_green_labels_match_final_count_and_all_qc_exclusions_are_red():
     mask[60:110, 105:110] = True  # crossing/merge
     mask[140:147, 20:100] = True  # region-excluded
     mask[160, 200] = True  # below minimum area
+    image[mask] = [30, 40, 50]
     result = analyze(image, .2, segmenter=lambda gray: mask, exclusion_regions=[(15, 135, 105, 150)])
     overlay = count_overlay(result.original, result.labels, result.table, opacity=1)
     green_ids, red_ids = [], []

@@ -22,6 +22,7 @@ def review_fixture(tmp_path):
     image[30:39,30:140]=200
     image[70:79,30:140]=200
     image[110:119,:140]=200  # Boundary object: always excluded and never labeled.
+    image[30:41,180:231]=91  # Visible in the original, below the detection threshold.
     baseline=analyze(image,.25,'original.tiff')
     store=FeedbackStore(tmp_path/'review')
     return ReviewSession(baseline,store,'original.tiff')

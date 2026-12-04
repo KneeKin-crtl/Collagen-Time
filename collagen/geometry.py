@@ -20,8 +20,8 @@ def skeleton_graph(skeleton):
     return graph
 
 
-def directional_coherence(graph, first):
-    """Mean agreement between nearby trace chords, independent of global bend."""
+def ordered_path(graph, first):
+    """Walk a simple open centerline graph from an endpoint."""
     path = [first]
     previous = None
     while True:
@@ -30,7 +30,12 @@ def directional_coherence(graph, first):
             break
         previous = path[-1]
         path.append(following)
-    points = np.asarray(path)
+    return path
+
+
+def directional_coherence(graph, first):
+    """Mean agreement between nearby trace chords, independent of global bend."""
+    points = np.asarray(ordered_path(graph, first))
     if len(points) < 9:
         return 1.
     chords = points[4:] - points[:-4]

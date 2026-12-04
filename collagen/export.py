@@ -7,6 +7,7 @@ from .visualization import count_overlay, review_overlay
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 from .pipeline import ensure_annotation
 from .morphology import FIELDS
+from .verification import FIELDS as VERIFICATION_FIELDS
 from .exclusions import (BOUNDARY_REASON, LENGTH_REASON, MINIMUM_FIBER_LENGTH_NM,
                          automatic_exclusion_rows, boundary_rows)
 
@@ -37,6 +38,12 @@ def morphology_log(result):
                                     'morphology_excluded', 'manual_classification', 'selection_override'])
 
 
+def verification_log(result):
+    return result.table.reindex(columns=['image_id', 'fiber_id', 'object_source', *VERIFICATION_FIELDS,
+                                         'verification_excluded', 'verification_pending',
+                                         'manual_classification', 'selection_override', 'review_status'])
+
+
 def result_archive(result):
     output = BytesIO()
     ensure_annotation(result)
@@ -56,6 +63,7 @@ def result_archive(result):
         archive.writestr("boundary_exclusions.csv", csv_bytes(boundary_exclusion_log(result)))
         archive.writestr("length_exclusions.csv", csv_bytes(length_exclusion_log(result)))
         archive.writestr("morphology_exclusions.csv", csv_bytes(morphology_log(result)))
+        archive.writestr("original_image_verification.csv", csv_bytes(verification_log(result)))
         archive.writestr('fiber_id_labels.json',json.dumps(id_labels,indent=2,allow_nan=False))
         summary = {k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in result.summary.items()}
         archive.writestr("summary.json", json.dumps(summary, indent=2, allow_nan=False))

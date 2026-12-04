@@ -107,6 +107,34 @@ def interactions(browser,url,root,output,network_latency_ms=0):
         expect(frame.get_by_role('group',name=name,exact=True)).to_be_visible()
     assert frame.locator('body').evaluate('e=>getComputedStyle(e).backgroundColor')=='rgb(247, 248, 246)'
     source_pixels=frame.locator('#original-image').evaluate('c=>c.toDataURL()')
+    page.get_by_text('Original Image Verification',exact=True).click()
+    toggle=page.get_by_role('checkbox',name='Enable original image verification',exact=True)
+    expect(toggle).to_be_checked()
+    checks.choose_streamlit_option(page, 'Expected contrast polarity', 'Dark fibers')
+    cards(dict(candidate_count=3,manual_reviewed_count=0,accepted_measurement_count=0,review_required_count=3))
+    saved()
+    expect(page.get_by_text('Original image verification · 2 automatically excluded · 0 awaiting review',exact=True)).to_be_visible()
+    original=frame.locator('#original-image')
+    scale=original.evaluate('c=>c.getBoundingClientRect().width/c.width')
+    original.click(position=dict(x=50*scale,y=75*scale))
+    expect(canvas).to_have_attribute('data-inspected-fiber-id','2')
+    expect(frame.locator('#original-locator')).to_have_attribute('data-fiber-id','2')
+    expect(frame.locator('#selected')).to_contain_text('Fiber 2: automatically excluded')
+    expect(frame.locator('#verification')).to_contain_text('Local contrast 0.0%')
+    expect(frame.locator('#accept')).to_be_disabled()
+    assert canvas.evaluate('c=>Array.from(c.getContext("2d").getImageData(50,75,1,1).data)') == [255,0,0,255]
+    frame.locator('#showOverlay').uncheck()
+    assert canvas.evaluate('c=>c.toDataURL()')==source_pixels
+    expect(canvas).to_have_attribute('data-inspected-fiber-id','2')
+    frame.locator('#showOverlay').check()
+    page.get_by_text('Hide automatically excluded detections',exact=True).click()
+    expect(canvas).to_have_attribute('data-inspected-fiber-id','')
+    expect(page.get_by_text('Original image verification · 2 automatically excluded · 0 awaiting review',exact=True)).to_be_visible()
+    page.get_by_role('button',name='Reset verification defaults',exact=True).click()
+    cards(dict(candidate_count=3,manual_reviewed_count=0,accepted_measurement_count=2,review_required_count=1))
+    saved()
+    expect(canvas).to_have_attribute('data-active-fiber-id','1')
+    assert original.evaluate('c=>c.toDataURL()')==source_pixels
     layouts=[]
     for width,height in ((1920,1080),(1440,1000),(1280,900),(600,1000)):
         page.set_viewport_size(dict(width=width,height=height))
@@ -160,8 +188,10 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     assert not external,external
     (output/'ui-report.json').write_text(json.dumps(dict(custom_logo_unchanged=True,all_settings_available=True,
         existing_counts_match_decisions=True,role_lock_preserved=True,original_pixels_unchanged=True,
-        exports_match_inclusion=True,independent_sidebar_scroll=True,layouts=layouts,external_requests=external,browser_errors=errors),indent=2),encoding='utf-8')
-    print('Research Lab UI passed: original logo, settings, live saved counts, locked role, exports and four responsive layouts',flush=True)
+        exports_match_inclusion=True,independent_sidebar_scroll=True,live_original_image_verification=True,
+        synchronized_exclusion_inspection=True,overlay_toggle_preserves_original=True,layouts=layouts,
+        external_requests=external,browser_errors=errors),indent=2),encoding='utf-8')
+    print('Research Lab UI passed: original image verification, synchronized inspection, saved counts, exports and four responsive layouts',flush=True)
 
 
 if __name__=='__main__':

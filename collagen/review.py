@@ -20,6 +20,8 @@ from .quality import classify, review_approved_candidates
 from .visualization import COUNTED_COLOR, EXCLUDED_COLOR
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 from .selection import apply_selection
+from .verification import (FIELDS as VERIFICATION_FIELDS, VerificationSettings,
+                           verification_counts, verify_candidates, with_evidence)
 
 PIXEL_SETTINGS = ('segmentation', 'sigma_px', 'min_area_px', 'endpoint_exclusion_px',
                   'exclusion_regions_xyxy', 'exclusion_policy')
@@ -78,6 +80,7 @@ class ReviewSession:
         self.baseline, self.store, self.image_name = baseline, store, image_name
         self.filters, self.render = filters, render
         self._mask_signature, self._label_cache = None, {}
+        self._verification_key, self._verification_evidence = None, {}
         self.image_key = image_identity(baseline.original)
         parameters = {k: baseline.parameters[k] for k in PIXEL_SETTINGS}
         margin = baseline.parameters.get('boundary_margin_px', 0)
@@ -110,7 +113,8 @@ class ReviewSession:
             mask = b.labels[ys, xs] == fiber_id
             measurement = {k: v for k, v in row.items() if k != 'calibration_um_per_px'}
             measurement['review_status'] = measurement.pop('baseline_review_status', row['review_status'])
-            for name in ('length_excluded', 'morphology_excluded', 'morphology_reason'):
+            for name in ('length_excluded', 'morphology_excluded', 'morphology_reason',
+                         'verification_excluded', 'verification_pending', *VERIFICATION_FIELDS):
                 measurement.pop(name, None)
             for name in DISTANCE_FIELDS:
                 measurement[name + '_px'] = measurement.pop(name + '_um') / calibration
@@ -194,6 +198,7 @@ class ReviewSession:
             decision = manual or automatic
             row.update(image_id=self.image_name, fiber_id=obj['fiber_id'],
                        review_status='accepted' if decision == 'accepted' else 'review_required',
+                       baseline_review_status=row['review_status'],
                        classification=decision, baseline_classification=baseline_class,
                        original_classification=obj['original_classification'],
                        original_model_version=obj['original_model_id'], automatic_classification=automatic,
@@ -212,12 +217,20 @@ class ReviewSession:
         by_id = {r['fiber_id']: r for r in rows}
         manuals = [o for o in self.objects if o['kind'] == 'manual']
         visible_manuals = [o for o in manuals if not by_id[o['fiber_id']]['boundary_excluded']]
+        overlaps = {}
         for obj in self.objects:
             # An outline replaces only its own pixels in the review layer. The
             # intersected original is retained for audit and cannot double count.
-            if not by_id[obj['fiber_id']]['boundary_excluded'] and any(
-                    other['fiber_id'] > obj['fiber_id'] and masks_overlap(obj, other) for other in visible_manuals):
-                row = by_id[obj['fiber_id']]
+            fid = obj['fiber_id']
+            row = by_id[fid]
+            if row['boundary_excluded']:
+                continue
+            newer = {other['fiber_id'] for other in visible_manuals
+                     if other['fiber_id'] > fid and masks_overlap(obj, other)}
+            if newer:
+                overlaps.setdefault(fid, set()).update(newer)
+                for other_id in newer:
+                    overlaps.setdefault(other_id, set()).add(fid)
                 row.update(classification='rejected', review_status='review_required', decision_source='manual_outline')
                 row['qc_flags'] = ';'.join(filter(None, [row['qc_flags'], 'superseded_by_manual_outline']))
         signature = tuple((o['fiber_id'], o['mask_key']) for o in visible_manuals)
@@ -232,6 +245,14 @@ class ReviewSession:
             self.sprite_cache = {}
         labels = self._labels
         visible = self._visible
+        manual_masks = [(o['fiber_id'], o['bbox'], unpack_mask(o['mask'], o['bbox'])) for o in manuals]
+        centerlines = dict(b.centerlines)
+        diameter_points = dict(b.diameter_points)
+        for obj in visible_manuals:
+            measurement, fid = obj['measurement'], obj['fiber_id']
+            centerlines[fid] = np.asarray(measurement['_centerline_xy'], np.int32).reshape(-1, 2)[:, ::-1]
+            if '_diameter_points_xy' in measurement:
+                diameter_points[fid] = np.asarray(measurement['_diameter_points_xy'], np.int32).reshape(-1, 2)[:, ::-1]
         for row in rows:
             row['visible_in_overlay'] = row['fiber_id'] in visible
             finite = all(np.isfinite(row[name]) and row[name] > 0 for name in ('length_um', 'mean_diameter_um'))
@@ -241,6 +262,19 @@ class ReviewSession:
             row.pop('_centerline_xy', None)
             row.pop('_diameter_points_xy', None)
         table = pd.DataFrame(rows) if rows else self.empty_table()
+        settings = (self.filters.verification if self.filters is not None else
+                    VerificationSettings(**b.parameters.get('verification_settings', {})))
+        verification_key = (signature, tuple(obj['fiber_id'] for obj in manuals), settings)
+        if verification_key != self._verification_key:
+            if not manuals and b.parameters.get('verification_settings') == settings.parameters():
+                self._verification_evidence = b.table.set_index('fiber_id')[list(VERIFICATION_FIELDS)].to_dict('index')
+            else:
+                self._verification_evidence = verify_candidates(
+                    b.original, labels, table, centerlines, settings,
+                    bright=b.parameters['segmentation'].get('bright', False), overlaps=overlaps,
+                    base_labels=b.labels, outlines={fid: (bbox, mask) for fid, bbox, mask in manual_masks})
+            self._verification_key = verification_key
+        table = with_evidence(table, self._verification_evidence)
         if self.filters is not None:
             table = apply_selection(table, self.filters)
         else:
@@ -250,10 +284,15 @@ class ReviewSession:
                                           for row in table.to_dict('records')]
             override = table.manual_classification.eq('accepted') & table.included_in_measurement_statistics
             table['morphology_excluded'] = table.morphology_reason.ne('') & ~override
-            excluded = table.length_excluded | table.morphology_excluded
-            table.loc[excluded, 'review_status'] = 'review_required'
-            table.loc[excluded, 'classification'] = 'rejected'
-            table.loc[excluded, 'included_in_measurement_statistics'] = False
+            table['verification_excluded'] = table.verification_status.eq('low')
+            excluded = automatic_exclusion_rows(table)
+            table['verification_reviewable'] = (table.verification_status.eq('intermediate')
+                & table.measurement_status.eq('measurable') & table.automatic_classification.eq('accepted') & ~excluded)
+            table['verification_pending'] = table.verification_reviewable & table.manual_classification.isna()
+            ineligible = excluded | table.verification_pending
+            table.loc[ineligible, 'review_status'] = 'review_required'
+            table.loc[ineligible, 'classification'] = 'rejected'
+            table.loc[ineligible, 'included_in_measurement_statistics'] = False
         table['review_approved']=review_approved_candidates(table)
         accepted = table.classification.eq('accepted')
         measured = table[table.included_in_measurement_statistics.astype(bool)]
@@ -265,6 +304,7 @@ class ReviewSession:
                        length_excluded_count=int(table.length_excluded.sum()),
                        boundary_excluded_count=int(boundary_rows(table).sum()),
                        excluded_region_count=int(table.excluded_region.sum()),
+                       **verification_counts(table),
                        manual_reviewed_count=int((table.manual_classification.notna() & ~automatic_exclusion_rows(table)).sum()),
                        manual_added_count=len(manuals),
                        review_approved_count=int(table.review_approved.sum()),
@@ -289,6 +329,7 @@ class ReviewSession:
             id_labels = [self._label_cache[i] for i in sorted(selected)]
             annotation = None
         parameters = {**b.parameters, 'minimum_fiber_length_nm': self.minimum_length_um * 1000,
+                      'verification_settings':settings.parameters(),
                       'review': dict(analysis_key=self.analysis_key, image_key=self.image_key,
                       revision=self.revision, active_model=self.model['model_id'] if self.model else 'baseline',
                       history_event_ids=[int(o['state_event']) for o in self.objects if o['state_event']],
@@ -298,24 +339,15 @@ class ReviewSession:
         if self.filters is not None:
             parameters['selection_filters'] = self.filters.parameters()
             parameters['review']['measurement_policy'] = ('Only selected measurable fibers; configurable mean-width, '
-                'length, physical area, border and research-range gates. Manual acceptance can override a '
-                'research range/model suggestion, but cannot fabricate geometry or bypass reliability gates.')
-        manual_masks = [(o['fiber_id'], o['bbox'], unpack_mask(o['mask'], o['bbox'])) for o in manuals]
-        centerlines = dict(getattr(b, 'centerlines', {}))
-        diameter_points = dict(getattr(b, 'diameter_points', {}))
-        for obj in visible_manuals:
-            if '_diameter_points_xy' in obj['measurement']:
-                diameter_points[obj['fiber_id']] = np.asarray(
-                    obj['measurement']['_diameter_points_xy'], np.int32).reshape(-1, 2)[:, ::-1]
-            xy = np.asarray(obj['measurement']['_centerline_xy'], np.int32)
-            centerlines[obj['fiber_id']] = xy[:, ::-1] if xy.size else np.empty((0,2), np.int32)
+                'length, physical area, border, original-image evidence and research-range gates. '
+                'Prior manual approvals are retained in history if eligibility changes.')
         return Analysis(b.original, b.mask, labels, annotation, table, summary, parameters,
                         baseline_labels=b.labels, manual_masks=manual_masks, id_labels=id_labels,
                         centerlines=centerlines, diameter_points=diameter_points)
 
     def empty_table(self):
         table = self.baseline.table.copy()
-        for name in ('classification','manual_classification','decision_source','measurement_status'):
+        for name in ('classification','manual_classification','automatic_classification','decision_source','measurement_status'):
             table[name] = pd.Series(dtype=str)
         for name in ('visible_in_overlay','included_in_measurement_statistics'):
             table[name] = pd.Series(dtype=bool)
@@ -339,11 +371,11 @@ class ReviewSession:
             # optional retained centerline coordinates.
             skeleton = np.any(b.annotated != b.annotated[...,:1], axis=2) & (b.labels > 0)
             canvas[skeleton] = colors[b.labels[skeleton]]
-        canvas[np.isin(b.labels, table.loc[automatic_exclusion_rows(table), 'fiber_id'])] = EXCLUDED_COLOR
         for obj in manuals:
             xy = np.asarray(obj['measurement']['_centerline_xy'], int)
             if xy.size:
                 canvas[xy[:,1],xy[:,0]] = colors[obj['fiber_id']]
+        canvas[np.isin(self._labels, table.loc[automatic_exclusion_rows(table), 'fiber_id'])] = EXCLUDED_COLOR
         for left,top,right,bottom in b.parameters['exclusion_regions_xyxy']:
             cv2.rectangle(canvas, (left,top), (right-1,bottom-1), EXCLUDED_COLOR, 2)
         return canvas
@@ -365,6 +397,8 @@ class ReviewSession:
                          and masks_overlap(selected, o)]
             if conflicts:
                 raise ValueError(f'This overlaps objects {conflicts}. Reject an overlapping accepted object, or undo its newer outline, before accepting this object.')
+        if row.verification_excluded:
+            raise ValueError(f'Excluded by original image verification. {row.verification_reason.replace(";", ". ")}')
         selection_context = (dict(filters=self.filters.parameters(), calibration_um_per_px=self.baseline.parameters['calibration_um_per_px'],
                                   automatic_category=row.automatic_category, selection_category=row.selection_category,
                                   exclusion_reason=row.exclusion_reason) if self.filters is not None else None)
@@ -446,6 +480,7 @@ class ReviewSession:
             raise ValueError('No detected object at that pixel. Zoom in, or outline a missed fiber.')
         row = self.result.table.loc[self.result.table.fiber_id.eq(fiber_id)].iloc[0]
         if (event.get('guided') is True and not row.boundary_excluded and not row.length_excluded
+                and not row.verification_excluded and not row.verification_reviewable
                 and row.get('automatic_category', 'accepted') != 'accepted'):
             raise ValueError('This fiber is available in free-form inspection.')
         label = ('accepted' if event['action'] == 'accept' else 'rejected' if event['action'] == 'reject'
