@@ -64,7 +64,8 @@ with st.sidebar:
     st.subheader('Processing settings')
     with st.expander('Fiber Morphology and Exclusion Criteria', expanded=True):
         morphology_defaults = {**MORPHOLOGY_DEFAULTS, 'exclude_boundary': True,
-                               'minimum_length_nm': MINIMUM_FIBER_LENGTH_NM}
+                               'minimum_length_nm': MINIMUM_FIBER_LENGTH_NM,
+                               'max_diameter_cv_pct': SelectionFilters().max_diameter_cv_pct}
         st.button('Reset morphology defaults', on_click=st.session_state.update, args=(morphology_defaults,))
         minimum_length_nm = st.number_input('Minimum Fiber Length (nm)', min_value=0., value=MINIMUM_FIBER_LENGTH_NM,
                                             step=10., format='%.3f', key='minimum_length_nm',
@@ -76,6 +77,8 @@ with st.sidebar:
                                                 value=3., key='min_length_to_width'),
             exclude_dots=st.checkbox('Automatic dot-like structure exclusion', True, key='exclude_dots'),
             exclude_nonfibrous=st.checkbox('Automatic non-fibrous structure exclusion', True, key='exclude_nonfibrous'))
+        diameter_cv = st.number_input('Maximum diameter CV for automatic acceptance (%)', min_value=0.,
+                                     value=morphology_defaults['max_diameter_cv_pct'], step=5., key='max_diameter_cv_pct', help='0 disables the check. Uses at least eight diameter samples.')
         exclude_boundary = st.checkbox('Automatic image-border exclusion', True, key='exclude_boundary',
                                        help='When disabled, visible traces at the edge may have partial lengths.')
         st.caption('Shape defaults are starting values for tuning. Shape and length changes apply to the current image.')
@@ -210,7 +213,8 @@ if request is not None and image is not None and request['image_key'] == image_k
         if minimum_length_nm is None:
             raise ValueError('Enter a nonnegative minimum fiber length in nm.')
         selection = {**request.get('selection_filters', {}), **shape_settings,
-                     'min_length_um': minimum_length_nm / 1000, 'verification': verification}
+                     'min_length_um': minimum_length_nm / 1000, 'verification': verification,
+                     'max_diameter_cv_pct': diameter_cv}
         filters = SelectionFilters(**selection)
         if filters.research_range_enabled and filters.min_diameter_nm / (request['calibration']*1000) < filters.min_width_px:
             st.warning('Part of the selected diameter range is below your configured reliable mean width in pixels. These dimensions may be unresolved; a range filter cannot establish measurement accuracy.')

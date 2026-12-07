@@ -254,7 +254,7 @@ class FeedbackStore:
         if expected is not None and con.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0] != expected:
             raise ValueError('The review changed. Try again on the refreshed image.')
 
-    def add(self, analysis_key, obj, role, token=None, expected_revision=None, selection_context=None):
+    def add(self, analysis_key, obj, role, token=None, expected_revision=None, selection_context=None, *, action="outline"):
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
             if token and con.execute('SELECT 1 FROM events WHERE event_token=?', (token,)).fetchone():
@@ -265,7 +265,7 @@ class FeedbackStore:
                                                (analysis_key,)).fetchone()[0], 'manual_classification': None}
             self.insert_object(con, analysis_key, obj)
             before = {**obj, 'active': 0}
-            self.event(con, analysis_key, before, 'outline', 'accepted', 1, 'not_detected', None,
+            self.event(con, analysis_key, before, action, 'accepted' if action == 'outline' else None, 1, 'not_detected', None,
                        token or uuid.uuid4().hex, selection_context=selection_context)
             self.bump(con)
         return obj['fiber_id']
@@ -281,7 +281,7 @@ class FeedbackStore:
         undo, redo = [], []
         for row in con.execute('SELECT * FROM events WHERE analysis_key=? ORDER BY event_id', (analysis_key,)):
             event = dict(row)
-            if event['action'] in ('classification', 'outline'):
+            if event['action'] in ('classification', 'outline', 'branch_correction', 'restore_detection'):
                 undo.append((event, event['event_id']))
                 redo.clear()
             elif event['action'] in ('undo', 'redo'):

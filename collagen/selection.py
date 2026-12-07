@@ -22,6 +22,7 @@ class SelectionFilters:
     min_length_um: float = MINIMUM_FIBER_LENGTH_NM / 1000
     min_area_um2: float = 0.
     min_width_px: float = 3.
+    max_diameter_cv_pct: float = 40.
     exclude_border: bool = True  # Kept for loading older selection settings.
     crossing_policy: str = 'review'
     min_aspect_ratio: float = DEFAULTS['min_aspect_ratio']
@@ -38,7 +39,7 @@ class SelectionFilters:
             raise ValueError('Use validated original image verification settings.')
         if not isinstance(self.research_range_enabled,bool) or not isinstance(self.exclude_border,bool):
             raise ValueError('Range and border options must be true or false.')
-        for name in ('min_diameter_nm', 'max_diameter_nm', 'min_length_um', 'min_area_um2', 'min_width_px',
+        for name in ('min_diameter_nm', 'max_diameter_nm', 'min_length_um', 'min_area_um2', 'min_width_px', 'max_diameter_cv_pct',
                      'min_aspect_ratio', 'max_circularity', 'min_length_to_width'):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(value) or value < 0:
@@ -143,6 +144,16 @@ def apply_selection(table, filters):
                 category = 'noise'
         elif verification_reviewable:
             category, reasons = 'ambiguous', row['verification_reason'].split(';')
+        cv = (100 * row['diameter_sd_um'] / diameter
+              if row.get('diameter_samples', 0) >= 8 and finite else np.nan)
+        inconsistent = bool(filters.max_diameter_cv_pct and cv > filters.max_diameter_cv_pct)
+        pending_edit = row.get('manual_branch_correction') is True
+        if (category == 'accepted' and inconsistent) or (pending_edit and not hard and category != 'ambiguous'):
+            category = 'ambiguous'
+        if inconsistent:
+            reasons.append('Inconsistent apparent diameter')
+        if pending_edit:
+            reasons.append('Branch correction requires explicit review')
         automatic_category, automatic_reasons = category, reasons.copy()
         manual = row.get('manual_classification')
         override = ''
@@ -150,7 +161,9 @@ def apply_selection(table, filters):
             category, reasons = 'rejected', ['manual_rejection']
         elif manual == 'accepted' and not hard:
             category, reasons = 'accepted', []
-            if automatic_category != 'accepted':
+            if pending_edit:
+                override = 'manual_branch_correction'
+            elif automatic_category != 'accepted':
                 if verification_reviewable:
                     override = 'manual_override_original_verification'
                 else:
@@ -177,7 +190,7 @@ def apply_selection(table, filters):
                           exclusion_reason=';'.join(reasons), quality_flags=';'.join(dict.fromkeys(quality)),
                           selection_override=override, area_um2=float(area), mean_width_px=float(width),
                           mean_diameter_nm=float(diameter * 1000),
-                          diameter_sd_nm=float(row['diameter_sd_um'] * 1000),
+                          diameter_sd_nm=float(row['diameter_sd_um'] * 1000), diameter_cv_pct=cv,
                           filter_thresholds=payload, requires_manual_review=requires_review and not
                           (boundary or row['length_excluded'] or verification_excluded),
                           classification='accepted' if accepted else 'rejected',
@@ -190,7 +203,7 @@ def apply_selection(table, filters):
                'verification_pending', 'manual_accept_eligible')
     for name in ('morphology_reason', 'selection_category', 'automatic_category', 'automatic_exclusion_reason', 'exclusion_reason',
                  'quality_flags', 'selection_override', 'area_um2', 'mean_width_px', 'mean_diameter_nm',
-                 'diameter_sd_nm', 'filter_thresholds', 'classification',
+                 'diameter_sd_nm', 'diameter_cv_pct', 'filter_thresholds', 'classification',
                  'review_status', 'measurement_status', *boolean):
         result[name] = pd.Series([row[name] for row in extra], index=result.index,
                                  dtype=bool if name in boolean else None)

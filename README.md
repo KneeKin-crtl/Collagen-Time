@@ -75,6 +75,10 @@ unreviewed fiber. Direct image decisions keep the clicked fiber selected.
 **N** advances, and Ctrl+Z/Ctrl+Y undo and redo saved corrections. The **Measured
 fibers** count and black ID callouts use measurement eligibility. The audit
 records human labels independently. [Review states and exports](docs/approval-highlights.md)
+
+Use **Fiber Correction Mode** to inspect terminal arms and remove an unsupported
+branch from a retained mask. The corrected version returns to manual review.
+[Branch correction and width review](docs/branch-correction.md)
 The selected ID and decision appear above the images, and the Accept/Reject
 buttons name their target ID. The analysis pane shows the selected mask and
 trace, and the original pane marks the same source coordinates. **Show segmentation

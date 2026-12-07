@@ -39,6 +39,22 @@ function controls(){
   const target=state?.inspected==null && selectable(objects.get(state?.selected))?'fiber '+state.selected:'selected';
   $('accept').textContent=`Accept ${target} (A)`;$('reject').textContent=`Reject ${target} (R)`;
   const selected=objects.get(state?.selected);
+  const correcting=state?.mode==='branch';
+  const branch=args?.branch_preview;
+  $('branchMode').disabled=disabled || barrier() || state?.mode!=='review' || !selected?.branch_editable;
+  $('branch-tools').hidden=!correcting;
+  $('branch-evidence').hidden=!correcting;
+  $('removeBranch').disabled=disabled || barrier() || branch?.branches[state?.branchIndex]?.evidence!=='unsupported';
+  $('restoreDetection').disabled=disabled || barrier() || !branch?.has_correction;
+  $('exitBranch').disabled=barrier();
+  if(correcting){
+    const count=branch?.branches.filter(item=>item.evidence==='supported').length;
+    const evidence=branch?.branches[state.branchIndex]?.evidence;
+    const description=count>=4?'Several supported arms. Possible overlap.':'Select a terminal arm to inspect its evidence.';
+    $('branch-evidence').textContent=evidence
+      ? 'Selected arm · '+evidence+(evidence==='unsupported'?' · Confirm to remove its mask region.':' · Protected from removal.')
+      : (branch?.branches.length?description:'No terminal branches available.');
+  }
   $('resolve').hidden=!(state?.inspected==null && visible(selected) && selected.manual==='accepted' && !selected.accepted && selected.can_outline);
   $('resolve').disabled=disabled || barrier() || state?.mode!=='review';
   for(const id of ['undo','redo'])$(id).disabled=disabled || barrier() || state?.mode==='reference';
@@ -54,6 +70,7 @@ function controls(){
   $('outline').setAttribute('aria-pressed',String(state?.mode==='outline'));
   $('reference').setAttribute('aria-pressed',String(state?.mode==='reference'));
   $('mode-label').textContent=state?.mode==='reference'?'Independent reference mode · draw a human boundary; predictions stay unchanged':
+    state?.mode==='branch'?'Fiber Correction Mode · select a branch, then confirm removal':
     state?.mode==='outline'?'Outline mode · left-click adds boundary points':
     state?.clickMode==='toggle'?'Review mode · Left-click toggles approval · right-click rejects · Shift-click inspects':
     'Review mode · Left-click accepts · right-click rejects · Shift-click inspects';
@@ -146,7 +163,7 @@ function updateMetadata(){
     nextReviewId()===null?'No unreviewed fibers remain in the current view.':'Press Next unreviewed to resume guided review.' :
     'Select a colored object. A: accept · R: reject · N: next unreviewed · Ctrl+Z / Ctrl+Y: undo / redo.';
   $('selected').textContent=selected?`Fiber ${selected.fiber_id}: ${decision}${reason?' · '+reason:''}`:guidance;
-  const showMeasurement=ready && state.mode==='review' && visible(selected);
+  const showMeasurement=ready && ['review','branch'].includes(state.mode) && visible(selected);
   const format=value=>value===null?'unavailable':Number(value.toPrecision(5))+' µm';
   const sampleNote=selected && selected.diameter_samples && !assets.diameterPoints[selected.fiber_id]?
     ' · Sample positions unavailable for this saved outline':'';
@@ -274,7 +291,7 @@ function points(){
   locatorCtx.clearRect(0,0,locator.width,locator.height);
   const scale=fit*Number(zoom.value)/100;
   const id=state.inspected??state.selected,obj=objects.get(id);
-  const active=ready && state.mode==='review' && visible(obj);
+  const active=ready && ['review','branch'].includes(state.mode) && visible(obj);
   canvas.dataset.guidedReview=String(state.guided);
   canvas.dataset.activeFiberId=ready && args.review_enabled!==false && state.mode==='review' &&
     state.inspected==null && state.guided && selectable(objects.get(state.selected))?String(state.selected):'';
@@ -304,6 +321,24 @@ function points(){
         previewCtx.strokeStyle='#102039';
         for(const [x,y] of obj.endpoints){
           previewCtx.beginPath();previewCtx.arc(x+.5,y+.5,4/scale,0,2*Math.PI);previewCtx.stroke();
+        }
+      }
+    }
+  }
+  if(state.mode==='branch' && args.branch_preview?.fiber_id===id){
+    const branch=args.branch_preview;
+    for(const context of [previewCtx,locatorCtx]){
+      branch.branches.forEach((item,index)=>{
+        context.strokeStyle=index===state.branchIndex?'#ffd43b':item.evidence==='unsupported'?'#ff785a':'#34c8ff';
+        context.lineWidth=(index===state.branchIndex?4:2)/scale;
+        context.beginPath();
+        item.points.forEach(([x,y],i)=>i?context.lineTo(x+.5,y+.5):context.moveTo(x+.5,y+.5));
+        context.stroke();
+      });
+      for(const [marks,color] of [[branch.endpoints,'#ffffff'],[branch.junctions,'#ff4dea']]){
+        context.fillStyle=color;
+        for(const [x,y] of marks){
+          context.beginPath();context.arc(x+.5,y+.5,3/scale,0,2*Math.PI);context.fill();
         }
       }
     }
@@ -387,9 +422,19 @@ function selectNext(direction=1){
 }
 function setMode(mode){if(!editable())return;const oldMode=state.mode;state.mode=mode;state.exclusionNotice='';state.resolving=false;state.inspected=null;state.overlapIds=[];
   if(mode==='reference'){state.points=[];state.referenceContext=args.reference_context;}
-  if(mode==='review' && state.guided){state.selected=nextReviewId();state.reviewInitialized=true;focusSelected();}
+  if(mode==='review' && state.guided && oldMode!=='branch'){state.selected=nextReviewId();state.reviewInitialized=true;focusSelected();}
   if(oldMode==='reference' || mode==='reference')paintRect([0,0,canvas.width,canvas.height]);
   updateMetadata();if(mode==='review')syncSelection();status(mode==='reference'?'Draw an independent reference boundary. Save reference boundary does not alter predictions.':mode==='outline'?'Trace one separated boundary, then Save outline. Backspace removes a vertex.':'Select a fiber to review.');}
+$('branchMode').onclick=()=>{
+  if(!editable() || !objects.get(state.selected)?.branch_editable)return;
+  setMode('branch');
+  state.branchIndex=null;
+  enqueue('inspect_branch',{fiber_id:state.selected});
+};
+$('removeBranch').onclick=()=>enqueue('branch_correction',{fiber_id:state.selected,branch:state.branchIndex});
+$('restoreDetection').onclick=()=>enqueue('restore_detection',{fiber_id:state.selected});
+$('cancelBranch').onclick=()=>{state.branchIndex=null;updateMetadata();};
+$('exitBranch').onclick=()=>setMode('review');
 $('toggle').onclick=()=>setMode('review');$('outline').onclick=()=>setMode('outline');
 $('reference').onclick=()=>{if(args.reference_enabled)setMode('reference');};
 $('clear').onclick=()=>{state.points=[];points();controls();};
@@ -401,7 +446,10 @@ $('resolve').onclick=()=>{
   focusSelected();setMode('outline');state.resolving=true;canvas.focus({preventScroll:true});
   status('Trace the actual boundary of one separated fiber, then Save outline. Its measurements will use the existing method; the original detection is retained.');
 };
-$('next').onclick=()=>selectNext();$('undo').onclick=()=>enqueue('undo');$('redo').onclick=()=>enqueue('redo');
+function moveHistory(action){
+  enqueue(action,state.mode==='branch'?{root_id:args.branch_preview?.root_id}:{});
+}
+$('next').onclick=()=>selectNext();$('undo').onclick=()=>moveHistory('undo');$('redo').onclick=()=>moveHistory('redo');
 $('clickMode').onchange=e=>{state.clickMode=e.target.value;controls();};
 $('shortcuts').onchange=e=>{state.shortcuts=e.target.checked;};
 $('diagnostics').onchange=e=>{
@@ -470,7 +518,7 @@ originalCanvas.onclick=e=>{
   if(hit.targets.length>1)chooseOverlap(hit.targets);
   else selectForInspection(objects.get(hit.targets[0]));
 };
-canvas.oncontextmenu=e=>{if(state?.mode==='review')e.preventDefault();};
+canvas.oncontextmenu=e=>{if(['review','branch'].includes(state?.mode))e.preventDefault();};
 canvas.onpointerdown=e=>{
   const hit=ready && !barrier() && (e.button===0 || e.button===2)?hitTest(e,canvas):null;
   down=hit?{x:e.clientX,y:e.clientY,button:e.button,pointerId:e.pointerId,id:hit.id,assetKey:committedKey}:null;
@@ -488,6 +536,16 @@ canvas.onpointerup=e=>{
     if(button!==0 || !editable())return;
     if(state.points.length>=512){status('Maximum 512 vertices; save or clear this outline.');return;}
     state.points.push([x,y]);points();controls();return;
+  }
+  if(state.mode==='branch'){
+    if(button!==0 || !editable())return;
+    const arms=args.branch_preview?.branches||[];
+    const scale=fit*Number(zoom.value)/100;
+    const nearest=arms.map((arm,index)=>({index,distance:arm.points.reduce((min,[px,py])=>
+      Math.min(min,Math.hypot(px+.5-x,py+.5-y)),Infinity)})).sort((a,b)=>a.distance-b.distance);
+    state.branchIndex=nearest[0]?.distance<=6/scale &&
+      (!nearest[1] || nearest[1].distance-nearest[0].distance>.5/scale)?nearest[0].index:null;
+    updateMetadata();return;
   }
   if(id!==start.id)return;
   state.overlapIds=[];
@@ -524,7 +582,7 @@ canvas.onkeydown=e=>{
     if(state.mode==='reference'){
       e.preventDefault();if(key==='z' && editable()){state.points.pop();points();controls();}return;
     }
-    e.preventDefault();enqueue(key==='y'||e.shiftKey?'redo':'undo');return;
+    e.preventDefault();moveHistory(key==='y'||e.shiftKey?'redo':'undo');return;
   }
   if(e.ctrlKey||e.metaKey||e.altKey)return;
   if(key==='backspace' && ['outline','reference'].includes(state.mode) && editable()){e.preventDefault();state.points.pop();points();controls();}
@@ -602,7 +660,12 @@ window.addEventListener('message',async event=>{
         state.selected=state.inflight.fiber_id;state.refocusAfterRender=true;
       }
       notice='Save failed; provisional changes were restored to the confirmed state. '+notice;}
-    if(data.event_ok && state.guided && ['undo','redo'].includes(state.inflight.action)){
+    if(data.event_ok && state.mode==='branch' && data.branch_preview){
+      state.selected=data.branch_preview.fiber_id;
+      state.branchIndex=null;
+      state.refocusAfterRender=true;
+    }
+    if(data.event_ok && state.guided && state.mode!=='branch' && ['undo','redo'].includes(state.inflight.action)){
       state.reviewInitialized=false;state.syncCursorAfterRender=true;
     }
     state.inflight=null;
@@ -610,6 +673,7 @@ window.addEventListener('message',async event=>{
   if(state.policy!==data.policy_key){
     if(pending().length)notice=`Selection settings changed; ${pending().length} pending previews were canceled. Check confirmed decisions in the saved history.`;
     state.queue=[];state.inflight=null;state.policy=data.policy_key;state.exclusionNotice='';state.overlapIds=[];
+    if(state.mode==='branch'){state.mode='review';state.branchIndex=null;}
   }
   const visibilityChanged=args?.hide_auto_exclusions!==data.hide_auto_exclusions;
   args=data;

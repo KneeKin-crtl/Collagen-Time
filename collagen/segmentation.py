@@ -2,6 +2,7 @@ from dataclasses import asdict, dataclass
 from typing import Protocol
 import numpy as np
 from skimage import filters, morphology
+from skimage.measure import label
 from scipy.ndimage import gaussian_filter
 
 
@@ -61,7 +62,13 @@ class ThresholdSegmenter:
         if self.opening_radius:
             mask = morphology.binary_opening(mask, morphology.disk(self.opening_radius))
         if self.closing_radius:
-            mask = morphology.binary_closing(mask, morphology.disk(self.closing_radius))
+            closed = morphology.binary_closing(mask, morphology.disk(self.closing_radius))
+            # Keep closing repairs within a single pre-closing component.
+            before = label(mask, connectivity=2)
+            after = label(closed, connectivity=2)
+            pairs = np.unique(np.column_stack((after[mask & closed], before[mask & closed])), axis=0)
+            joined = np.flatnonzero(np.bincount(pairs[:, 0]) > 1)
+            mask = np.where(np.isin(after, joined), mask, closed)
         return mask
 
 

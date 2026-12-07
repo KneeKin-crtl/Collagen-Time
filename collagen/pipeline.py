@@ -34,6 +34,7 @@ class Analysis:
     centerlines: dict = field(default_factory=dict)
     id_labels: list | None = None
     diameter_points: dict = field(default_factory=dict)
+    branch_history: list = field(default_factory=list)
 
 
 @dataclass

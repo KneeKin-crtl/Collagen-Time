@@ -149,7 +149,11 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
     client_key = 'review_client-' + key
     if client_key not in st.session_state:
         st.session_state[client_key] = uuid.uuid4().hex
+    branch_key = 'review-branch-' + key
+    branch_request = st.session_state.get(branch_key)
+    branch_preview = branch_request[1] if branch_request and branch_request[0] == review.context else None
     event = comparison_editor(result, review=review, context=review.context,
+                         branch_preview=branch_preview,
                          client_key=st.session_state[client_key], policy_key=policy_key,
                          geometry_key=str(review._mask_signature),
                          hide_auto_exclusions=hide_auto_exclusions,
@@ -177,6 +181,11 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                     raise ValueError('Refresh image layers on the current review.')
                 st.session_state.pop('editor_assets_ack-' + asset_key, None)
                 selected = None
+            elif event.get('action') == 'inspect_branch':
+                if event.get('context') != review.context or type(event.get('fiber_id')) is not int:
+                    raise ValueError('Select a fiber in the current image review.')
+                selected = event['fiber_id']
+                st.session_state[branch_key] = (review.context, review.branch_preview(selected))
             elif event.get('action') == 'select':
                 if event.get('context') != review.context:
                     raise ValueError('Select a fiber in the current image review.')
@@ -189,6 +198,16 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                 selected = save_reference_outline(review,event)
             else:
                 selected = review.handle_event(event, role)
+            if event.get('action') in ('branch_correction', 'restore_detection') or (
+                    event.get('action') in ('undo', 'redo') and type(event.get('root_id')) is int):
+                review.refresh()
+                if event['action'] in ('undo', 'redo'):
+                    root = event['root_id']
+                    table = review.result.table
+                    versions = table.loc[table['correction_root_id'].eq(root)] if 'correction_root_id' in table else table.iloc[:0]
+                    selected = int(versions.fiber_id.iloc[0]) if not versions.empty else root
+                st.session_state[selected_key] = selected
+                st.session_state[branch_key] = (review.context, review.branch_preview(selected))
             if event.get('action') in ('toggle', 'accept', 'reject', 'outline'):
                 target = event.get('next_fiber_id') if 'next_fiber_id' in event else int(selected)
                 if target is not None and (isinstance(target, bool) or not isinstance(target, int)
@@ -200,7 +219,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                 if event.get('view_mode') in ('all', 'hide_auto', 'review'):
                     st.session_state['review-view-' + key] = event['view_mode']
             message = ('Image layers restored.' if event.get('action') == 'request_assets' else
-                       'Review target updated; no correction saved.' if event.get('action') == 'select' else
+                       'Fiber selected for inspection.' if event.get('action') in ('select', 'inspect_branch') else
                        'Independent reference saved; predictions and measurements unchanged.' if event.get('action') == 'reference_outline' else
                        'Correction saved.' if selected else 'Nothing to undo/redo.')
             if selected and event.get('action') in ('toggle', 'accept', 'reject'):
