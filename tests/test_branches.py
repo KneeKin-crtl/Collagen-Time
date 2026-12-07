@@ -84,6 +84,67 @@ def test_supported_crossing_is_protected(tmp_path):
     assert len(review.store.history()) == 0
 
 
+def test_manual_sections_trim_the_mask_and_remeasure_only_the_retained_path(tmp_path):
+    review = fixture(tmp_path, extra=True)
+    original = review.result.labels.copy()
+    paths = [np.asarray(path) for path in review.correction_preview(1)['sections']]
+    ranges = []
+    for index, path in enumerate(paths):
+        if np.any(path[:, 1] < 25) or np.any(path[:, 1] > 90):
+            ranges.append([index, 0, len(path)])
+        elif np.any(path[:, 0] > 120):
+            tail = np.flatnonzero(path[:, 0] >= 120)
+            ranges.append([index, int(tail.min()), int(tail.max()) + 1])
+    with pytest.raises(ValueError, match='current centerline'):
+        review.correct_sections(1, [[0, -1, 40]], 'training', 'invalid')
+    with pytest.raises(ValueError, match='Keep at least one section'):
+        review.correct_sections(1, [[i, 0, len(path)] for i, path in enumerate(paths)], 'training', 'all')
+    fid = review.correct_sections(1, ranges, 'training', 'trim')
+    review.refresh()
+    row = review.result.table.iloc[0]
+    assert row.fiber_id == fid and row.review_state == 'needs_review'
+    assert not row.crossing_merge and 1.8 < row.length_um < 2.1
+    assert row.mean_diameter_um > 0 and not row.included_in_measurement_statistics
+    labels = review.result.labels
+    assert np.all((labels == fid) <= (original == 1))
+    assert not labels[:30].any() and not labels[85:].any() and not labels[:, 125:].any()
+    assert np.all(labels[54, 25:118] == fid)  # Includes both retained junction regions.
+    with ZipFile(BytesIO(result_archive(review.result))) as archive:
+        audit = json.loads(archive.read('branch_corrections.json'))
+        assert len(audit[-1]['removed_sections_xy']) == 3
+        assert audit[-1]['parent_fiber_id'] == audit[-1]['original_fiber_id'] == 1
+        assert audit[0]['geometry']['length_px'] is None
+        assert [65, 30] in audit[0]['centerline_xy'] and [65, 30] not in audit[-1]['centerline_xy']
+    assert not review.store.undo(review.analysis_key, correction_root=99)
+    assert review.store.undo(review.analysis_key, correction_root=1)
+    review.refresh()
+    np.testing.assert_array_equal(review.result.labels, original)
+    assert review.store.redo(review.analysis_key, correction_root=1)
+    review.refresh()
+    np.testing.assert_array_equal(review.result.labels, labels)
+    review.correct(fid, 'accepted', 'training')
+    assert not review.store.undo(review.analysis_key, correction_root=1)  # Review labels use review history.
+
+
+def test_disconnected_correction_has_no_length_and_can_be_edited_again(tmp_path):
+    review = fixture(tmp_path)
+    path_index, path = next((i, np.asarray(path)) for i, path in enumerate(review.correction_preview(1)['sections'])
+                            if max(x for x, _ in path) > 120)
+    cut = np.flatnonzero((88 <= path[:, 0]) & (path[:, 0] <= 105))
+    fid = review.correct_sections(1, [[path_index, int(cut.min()), int(cut.max()) + 1]], 'training', 'gap')
+    review.refresh()
+    assert not review.correction_preview(fid)['valid_length']
+    assert review.result.table.review_state.item() == 'needs_review'
+    assert np.isnan(review.result.table.length_um.item())
+    assert review.result.summary['accepted_measurement_count'] == 0
+    remove = [[i, 0, len(path)] for i, path in enumerate(review.correction_preview(fid)['sections'])
+              if min(x for x, _ in path) > 105 or min(y for _, y in path) < 30]
+    corrected = review.correct_sections(fid, remove, 'training', 'finish')
+    review.refresh()
+    assert review.correction_preview(corrected)['valid_length']
+    assert review.result.summary['accepted_measurement_count'] == 0
+
+
 def test_closing_recovers_single_component_hole_without_connecting_neighbors():
     mask = np.zeros((40, 80), bool)
     mask[12:21, 10:35] = True

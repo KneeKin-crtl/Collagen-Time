@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="editor.css">
 </head>
 <body>
-<div class="tools" aria-label="Fiber review tools">
+<div id="review-tools" class="tools" aria-label="Fiber review tools">
  <div class="tool-group" role="group" aria-label="Review controls">
  <span class="group-title">Review &amp; outline</span><div class="button-row">
  <button id="toggle" aria-pressed="true">Review fibers</button>
@@ -42,13 +42,29 @@
  <label><input id="diagnostics" type="checkbox"> Click diagnostics</label>
 </div>
 <div id="mode-label" role="status">Review mode · left-click approves / right-click rejects</div>
-<div id="branch-tools" class="button-row" hidden>
- <button id="removeBranch">Confirm branch removal</button>
- <button id="cancelBranch">Cancel branch selection</button>
- <button id="restoreDetection">Restore original detection</button>
- <button id="exitBranch">Exit correction mode</button>
+<div id="branch-tools" hidden>
+ <div class="button-row" role="group" aria-label="Fiber correction tools">
+  <button id="snipFiber"><span aria-hidden="true">✂</span> Snip Fiber</button>
+  <button id="keepSection"><span aria-hidden="true">✓</span> Keep Section</button>
+  <button id="removeSection"><span aria-hidden="true">−</span> Remove Section</button>
+  <button id="correctionUndo"><span aria-hidden="true">↶</span> Undo</button>
+  <button id="correctionRedo"><span aria-hidden="true">↷</span> Redo</button>
+  <button id="resetCorrection"><span aria-hidden="true">⟳</span> Reset</button>
+  <button id="applyCorrection"><span aria-hidden="true">✓</span> Apply Correction</button>
+  <button id="cancelCorrection"><span aria-hidden="true">×</span> Cancel</button>
+ </div>
+ <label><input id="showNeighbors" type="checkbox"> Show surrounding detections</label>
+ <p id="correction-instruction"></p>
+ <p id="correction-geometry" aria-live="polite" hidden></p>
+ <strong>How to correct a fiber:</strong>
+ <ol>
+  <li>Use Remove Section to select unwanted branches.</li>
+  <li>If a section cannot be removed independently, use Snip Fiber to separate it.</li>
+  <li>Use Keep Section to protect portions you want to retain, if necessary.</li>
+  <li>Click Apply Correction when finished.</li>
+  <li>Review and accept or reject the corrected fiber.</li>
+ </ol>
 </div>
-<div id="branch-evidence" aria-live="polite" hidden></div>
 <div id="selected" aria-live="polite">Select a colored object to inspect its category.</div>
 <label id="overlap-picker" hidden>Fibers at this pixel <select id="overlap-id"></select></label>
 <div id="measurement" aria-live="polite" hidden></div>

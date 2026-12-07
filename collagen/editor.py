@@ -152,8 +152,7 @@ def editor_objects(table):
         objects.append(dict(fiber_id=int(row['fiber_id']), accepted=bool(included),
                             approved=state in ('automatic_accepted', 'manual_accepted'),
                             review_state=state,
-                            branch_editable=not exclusion and (row.get('crossing_merge', False)
-                                                              or row.get('manual_branch_correction') is True),
+                            branch_editable=not row.get('boundary_excluded', False),
                             length_excluded=short,
                             morphology_excluded=bool(row.get('morphology_excluded', False)),
                             morphology_reason=morphology,

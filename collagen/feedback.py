@@ -291,13 +291,13 @@ class FeedbackStore:
                     target.append((root, event['event_id']))
         return undo, redo
 
-    def undo(self, analysis_key, expected_revision=None, token=None):
-        return self._history_move(analysis_key, expected_revision, token, 'undo')
+    def undo(self, analysis_key, expected_revision=None, token=None, *, correction_root=None):
+        return self._history_move(analysis_key, expected_revision, token, 'undo', correction_root)
 
-    def redo(self, analysis_key, expected_revision=None, token=None):
-        return self._history_move(analysis_key, expected_revision, token, 'redo')
+    def redo(self, analysis_key, expected_revision=None, token=None, *, correction_root=None):
+        return self._history_move(analysis_key, expected_revision, token, 'redo', correction_root)
 
-    def _history_move(self, analysis_key, expected_revision, token, action):
+    def _history_move(self, analysis_key, expected_revision, token, action, correction_root):
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
             if token and con.execute('SELECT 1 FROM events WHERE event_token=?', (token,)).fetchone():
@@ -309,6 +309,9 @@ class FeedbackStore:
                 return False
             event, head = stack[-1]
             obj = con.execute('SELECT * FROM objects WHERE object_key=?', (event['object_key'],)).fetchone()
+            if correction_root is not None and (event['action'] not in ('branch_correction', 'restore_detection')
+                    or json.loads(obj['measurement'])['correction_root_id'] != correction_root):
+                return False
             state = 'before' if action == 'undo' else 'after'
             self.event(con, analysis_key, obj, action, event[state + '_classification'], event[state + '_active'],
                        event['automatic_classification'], event['model_id'], token or uuid.uuid4().hex, head,
