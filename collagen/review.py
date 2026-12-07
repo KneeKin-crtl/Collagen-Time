@@ -12,7 +12,7 @@ from .exclusions import (BOUNDARY_REASON, LENGTH_REASON, MINIMUM_FIBER_LENGTH_NM
                          boundary_rows, overlap_pixels)
 from .feedback import fingerprint, image_identity, pack_mask, unpack_mask
 from .geometry import measure
-from .branches import inspect_branches, remove_terminal_arm
+from .branches import centerline_sections, inspect_branches, remove_sections, remove_terminal_arm
 from .morphology import DEFAULTS, FIELDS, exclusion_reasons, shape_features
 from .learning import object_features, predict
 from .pipeline import Analysis, DISTANCE_FIELDS
@@ -494,7 +494,7 @@ class ReviewSession:
         return self.store.add(self.analysis_key, obj, role, token, self.revision, selection_context=context,
                               action='branch_correction' if correction else 'outline')
 
-    def branch_data(self, fiber_id):
+    def correction_target(self, fiber_id):
         obj = next((item for item in self.objects if item['fiber_id'] == fiber_id), None)
         rows = self.result.table
         row = rows.loc[rows.fiber_id.eq(fiber_id)]
@@ -505,9 +505,14 @@ class ReviewSession:
         labels = self.result.labels
         if not np.array_equal(mask, labels[y0:y1, x0:x1] == fiber_id):
             raise ValueError('This mask overlaps a newer outline. Inspect it before editing.')
+        return obj, mask, row.iloc[0]
+
+    def branch_data(self, fiber_id):
+        obj, mask, _ = self.correction_target(fiber_id)
+        y0, x0, _, _ = obj['bbox']
         settings = (self.filters.verification if self.filters else
                     VerificationSettings(**self.baseline.parameters.get('verification_settings', {})))
-        graph, arms = inspect_branches(self.baseline.original, labels, fiber_id, mask, (y0, x0), settings,
+        graph, arms = inspect_branches(self.baseline.original, self.result.labels, fiber_id, mask, (y0, x0), settings,
                                        self.baseline.parameters['segmentation'].get('bright', False))
         return obj, mask, graph, arms
 
@@ -520,6 +525,14 @@ class ReviewSession:
                     branches=[dict(points=(path[:, ::-1] + (x0, y0)).tolist(), evidence=evidence)
                               for path, evidence in arms])
 
+    def correction_preview(self, fiber_id):
+        obj, mask, row = self.correction_target(fiber_id)
+        y0, x0, _, _ = obj['bbox']
+        return dict(fiber_id=fiber_id, root_id=obj['measurement'].get('correction_root_id', fiber_id), has_correction='correction_root_id' in obj['measurement'],
+                    sections=[(path[:, ::-1] + (x0, y0)).tolist() for path in centerline_sections(mask)],
+                    valid_length=bool(np.isfinite(row.length_um)),
+                    valid_diameter=bool(np.isfinite(row.mean_diameter_um)))
+
     def correct_branch(self, fiber_id, index, role, token):
         obj, mask, graph, arms = self.branch_data(fiber_id)
         if type(index) is not int or not 0 <= index < len(arms):
@@ -528,14 +541,25 @@ class ReviewSession:
         if evidence != 'unsupported':
             raise ValueError('This arm has image evidence or uncertain boundaries. Use the outline tool for overlaps.')
         corrected = remove_terminal_arm(mask, graph, path)
+        return self.save_branch_revision(obj, mask, corrected, [path], role, token)
+
+    def correct_sections(self, fiber_id, ranges, role, token):
+        obj, mask, _ = self.correction_target(fiber_id)
+        corrected, paths = remove_sections(mask, centerline_sections(mask), ranges)
+        return self.save_branch_revision(obj, mask, corrected, paths, role, token)
+
+    def save_branch_revision(self, obj, mask, corrected, paths, role, token):
         removed = dict(bbox=obj['bbox'], mask=pack_mask(mask & ~corrected))
         if any(other is not obj and masks_overlap(removed, other) for other in self.objects):
             raise ValueError('The proposed cut shares pixels with another recorded mask.')
         y0, x0, _, _ = obj['bbox']
         y, x = np.nonzero(corrected)
         bbox = (int(y.min()+y0), int(x.min()+x0), int(y.max()+y0+1), int(x.max()+x0+1))
+        fiber_id = obj['fiber_id']
+        sections = [(path[:, ::-1] + (x0, y0)).tolist() for path in paths]
         correction = dict(manual_branch_correction=True, correction_root_id=obj['measurement'].get('correction_root_id', fiber_id),
-                          correction_parent_id=fiber_id, removed_branch_xy=(path[:, ::-1]+(x0, y0)).tolist())
+                          correction_parent_id=fiber_id, removed_sections_xy=sections,
+                          removed_branch_xy=[point for section in sections for point in section])
         return self.save_mask_edit(corrected[y.min():y.max()+1, x.min():x.max()+1], bbox, role, token, correction)
 
     def restore_detection(self, fiber_id, role, token):
@@ -558,13 +582,18 @@ class ReviewSession:
         if not isinstance(event.get('token'), str) or not event['token']:
             raise ValueError('The editor event needs a unique token.')
         if event.get('action') in ('undo', 'redo'):
-            return getattr(self.store, event['action'])(self.analysis_key, self.revision, event['token'])
+            root = event.get('root_id')
+            if 'root_id' in event and (type(root) is not int or root <= 0):
+                raise ValueError('Select a fiber to change its correction history.')
+            return getattr(self.store, event['action'])(self.analysis_key, self.revision, event['token'], correction_root=root)
         if event.get('action') in ('branch_correction', 'restore_detection'):
             fiber_id = event.get('fiber_id')
             if type(fiber_id) is not int or fiber_id <= 0:
                 raise ValueError('Select a valid fiber ID.')
             if event['action'] == 'restore_detection':
                 return self.restore_detection(fiber_id, role, event['token'])
+            if 'sections' in event:
+                return self.correct_sections(fiber_id, event['sections'], role, event['token'])
             return self.correct_branch(fiber_id, event.get('branch'), role, event['token'])
         if event.get('action') == 'outline':
             return self.add_outline(event.get('points'), role, event['token'])

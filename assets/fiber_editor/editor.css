@@ -63,5 +63,9 @@ canvas { display: block; cursor: crosshair; touch-action: pan-x pan-y; }
 #measurement { color: var(--lab-heading); font-weight: 650; padding: 4px 0; }
 #verification { color: var(--lab-heading); padding: 3px 0; line-height: 1.5; }
 
-#branch-tools[hidden], #branch-evidence[hidden] { display: none; }
-#branch-tools { margin-bottom: 6px; }
+#review-tools[hidden], #branch-tools[hidden] { display: none; }
+#branch-tools { padding: 10px 12px; margin-bottom: 6px; border: 1px solid var(--lab-border); border-radius: 8px; }
+#branch-tools label { display: inline-block; margin-top: 8px; }
+#correction-instruction, #correction-geometry { margin: 6px 0; }
+#correction-instruction { font-weight: 650; }
+#branch-tools ol { margin: 4px 0 0; padding-left: 21px; }

@@ -3,6 +3,7 @@ import json
 import zipfile
 import numpy as np
 import tifffile
+from skimage.morphology import skeletonize
 from .visualization import count_overlay, review_overlay
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 from .pipeline import ensure_annotation
@@ -54,13 +55,18 @@ def write_branch_audit(archive, result):
         mask_name = f'mask_{fid}'
         masks[mask_name] = unpack_mask(obj['mask'], bbox)
         measurement = obj['measurement']
-        centerline = measurement.get('_centerline_xy', np.asarray(
-            result.centerlines.get(fid, np.empty((0, 2), int)))[:, ::-1].tolist())
+        centerline = measurement.get('_centerline_xy')
+        if centerline is None:
+            points = result.centerlines.get(fid)
+            if points is None:
+                points = np.argwhere(skeletonize(masks[mask_name])) + bbox[:2]
+            centerline = points[:, ::-1].tolist()
         revisions.append(dict(
             fiber_id=fid, bbox_yxyx=bbox, mask_key=mask_name, centerline_xy=centerline,
             original_fiber_id=measurement.get('correction_root_id', fid),
             parent_fiber_id=measurement.get('correction_parent_id'),
             removed_branch_xy=measurement.get('removed_branch_xy'),
+            removed_sections_xy=measurement.get('removed_sections_xy'),
             restoration=measurement.get('_restore_detection', False),
             active_in_history=bool(obj['active']), current=fid in rows.index,
             final_manual_classification=obj['manual_classification'],

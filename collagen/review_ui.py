@@ -185,7 +185,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                 if event.get('context') != review.context or type(event.get('fiber_id')) is not int:
                     raise ValueError('Select a fiber in the current image review.')
                 selected = event['fiber_id']
-                st.session_state[branch_key] = (review.context, review.branch_preview(selected))
+                st.session_state[branch_key] = (review.context, review.correction_preview(selected))
             elif event.get('action') == 'select':
                 if event.get('context') != review.context:
                     raise ValueError('Select a fiber in the current image review.')
@@ -198,7 +198,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                 selected = save_reference_outline(review,event)
             else:
                 selected = review.handle_event(event, role)
-            if event.get('action') in ('branch_correction', 'restore_detection') or (
+            if event.get('action') in ('branch_correction', 'restore_detection') or (selected and
                     event.get('action') in ('undo', 'redo') and type(event.get('root_id')) is int):
                 review.refresh()
                 if event['action'] in ('undo', 'redo'):
@@ -207,7 +207,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                     versions = table.loc[table['correction_root_id'].eq(root)] if 'correction_root_id' in table else table.iloc[:0]
                     selected = int(versions.fiber_id.iloc[0]) if not versions.empty else root
                 st.session_state[selected_key] = selected
-                st.session_state[branch_key] = (review.context, review.branch_preview(selected))
+                st.session_state[branch_key] = (review.context, review.correction_preview(selected))
             if event.get('action') in ('toggle', 'accept', 'reject', 'outline'):
                 target = event.get('next_fiber_id') if 'next_fiber_id' in event else int(selected)
                 if target is not None and (isinstance(target, bool) or not isinstance(target, int)
@@ -221,7 +221,10 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
             message = ('Image layers restored.' if event.get('action') == 'request_assets' else
                        'Fiber selected for inspection.' if event.get('action') in ('select', 'inspect_branch') else
                        'Independent reference saved; predictions and measurements unchanged.' if event.get('action') == 'reference_outline' else
-                       'Correction saved.' if selected else 'Nothing to undo/redo.')
+                       'Original detection restored.' if event.get('action') == 'restore_detection' else
+                       f'Saved correction {"undone" if event["action"] == "undo" else "redone"}.'
+                       if selected and event.get('action') in ('undo', 'redo') else
+                       'Correction saved.' if selected else 'No matching correction to undo or redo.')
             if selected and event.get('action') in ('toggle', 'accept', 'reject'):
                 row = result.table.loc[result.table.fiber_id.eq(selected)].iloc[0]
                 action = event['action']
