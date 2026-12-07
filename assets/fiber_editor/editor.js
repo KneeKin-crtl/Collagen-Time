@@ -11,7 +11,7 @@ const SELECTION_BLUE='#2482ff';
 const CORRECTION_TOOLS={snipFiber:'Click near the centerline to create a snip.',
   keepSection:'Click sections to mark them for retention in green.',
   removeSection:'Click unwanted sections to mark them for removal in red.'};
-const SECTION_COLORS={unmodified:'#00eaff',keepSection:'#43f66c',removeSection:'#ff3c42'};
+const SECTION_COLORS={unmodified:'#00eaff',keepSection:'#43f66c',removeSection:'#ff3c42',cleanBranch:'#ff3c42'};
 let args=null,state=null,assets=null,committedKey=null,objects=new Map(),origin='*',generation=0,ready=false,fit=1,down=null,lastHeight=0;
 let activeMask=null;
 // Streamlit may replace an iframe during reruns. Keep the queue and decoded
@@ -26,6 +26,7 @@ function status(text){$('status').textContent=text;height();}
 function correctionStatus(text){state.correctionNotice=text;status(text);}
 function saveStatus(){
   const event=pending().at(-1);
+  if(event?.action==='preview_cleanup')return 'Checking small branches against the original image…';
   return event?.action==='accept' || event?.action==='reject'?
     `Fiber ${event.fiber_id} manually ${event.action==='accept'?'accepted':'rejected'} · Saving…`:'Saving review changes…';
 }
@@ -52,14 +53,25 @@ function controls(){
   $('branch-tools').hidden=!correcting;
   $('cancelCorrection').disabled=barrier();
   if(correcting){
+    const busy=disabled || barrier() || !branch;
+    const locked=!!branch?.centerline_locked;
+    const editsDisabled=busy || locked || !branch?.sections.length;
     for(const id of Object.keys(CORRECTION_TOOLS)){
-      $(id).disabled=disabled || barrier() || !branch?.sections.length;
+      $(id).disabled=editsDisabled;
       $(id).setAttribute('aria-pressed',String(state.correctionTool===id));
     }
-    for(const id of ['correctionUndo','correctionRedo','resetCorrection','applyCorrection'])
-      $(id).disabled=disabled || barrier() || !branch;
+    for(const id of ['correctionUndo','correctionRedo'])$(id).disabled=busy;
+    for(const id of ['resetCorrection','applyCorrection','cleanBranches','cleanupSensitivity'])$(id).disabled=editsDisabled;
+    const lock=$('lockCenterline');
+    lock.disabled=busy || (!locked && (!branch?.has_correction || !branch.valid_length || !branch.valid_diameter || draftChanged()));
+    lock.textContent=locked?'Unlock Centerline':'Lock Centerline';
+    lock.setAttribute('aria-pressed',String(locked));
+    lock.title=locked?'Allow further centerline edits.':'Apply pending corrections and resolve geometry before locking.';
+    $('cleanupSensitivity').value=state.cleanupSensitivity;
+    $('cleanupRatioLabel').textContent=state.cleanupSensitivity+'%';
     $('showNeighbors').checked=!!state.showCorrectionNeighbors;
-    $('correction-instruction').textContent=branch?CORRECTION_TOOLS[state.correctionTool]:
+    $('correction-instruction').textContent=locked?'Centerline locked. Unlock it to make more edits.':
+      branch?CORRECTION_TOOLS[state.correctionTool]:
       barrier()?'Loading the selected fiber…':'The selected fiber could not be opened. Cancel to return to review.';
     const geometry=$('correction-geometry');
     geometry.textContent=!branch?'':!branch.sections.length?'This mask has no editable centerline.':
@@ -186,7 +198,7 @@ function updateMetadata(){
     ' · Sample positions unavailable for this saved outline':'';
   $('measurement').hidden=!showMeasurement;
   $('measurement').textContent=showMeasurement?
-    `Fiber ${selected.fiber_id} · Length ${format(selected.length_um)} · Approx. mean diameter ${format(selected.mean_diameter_um)} · ${selected.diameter_samples} diameter samples${sampleNote}${selected.shape_details?' · '+selected.shape_details:''}`:'';
+    `Fiber ${selected.fiber_id} · Length ${format(selected.length_um)} · Approx. mean diameter ${format(selected.mean_diameter_um)} · ${selected.diameter_samples} diameter samples${selected.centerline_locked?' · Centerline locked':''}${sampleNote}${selected.shape_details?' · '+selected.shape_details:''}`:'';
   const showEvidence=showMeasurement && selected.verification_status!=='disabled';
   $('verification').hidden=!showEvidence;
   if(showEvidence){
@@ -328,27 +340,34 @@ function* sectionPoints({path,start,stop}){
   for(let i=start;i<stop;i++)yield path[i];
   if(stop<path.length)yield midpoint(path[stop-1],path[stop]);
 }
+function strokePath(context,points,color){
+  context.strokeStyle=context.fillStyle=color;
+  context.beginPath();
+  if(points.length===1){
+    context.arc(points[0][0]+.5,points[0][1]+.5,context.lineWidth/2,0,2*Math.PI);context.fill();return;
+  }
+  points.forEach(([x,y],i)=>i?context.lineTo(x+.5,y+.5):context.moveTo(x+.5,y+.5));
+  context.stroke();
+}
 function drawCorrection(scale){
   const {cuts}=state.correctionDraft;
   const paths=correctionPreview().sections;
   for(const context of [previewCtx,locatorCtx]){
     context.save();context.lineCap='round';context.lineJoin='round';context.lineWidth=3/scale;
-    for(const section of correctionSections()){
-      const points=[...sectionPoints(section)];
-      context.strokeStyle=context.fillStyle=SECTION_COLORS[section.mark];
-      context.beginPath();
-      if(points.length===1){
-        context.arc(points[0][0]+.5,points[0][1]+.5,1.5/scale,0,2*Math.PI);context.fill();
-      }else{
-        points.forEach(([x,y],i)=>i?context.lineTo(x+.5,y+.5):context.moveTo(x+.5,y+.5));
-        context.stroke();
-      }
-    }
+    for(const section of correctionSections())
+      strokePath(context,[...sectionPoints(section)],SECTION_COLORS[section.mark]);
     context.fillStyle='#ffffff';context.strokeStyle='#212832';context.lineWidth=1/scale;
     for(const [index,indices] of Object.entries(cuts))for(const cut of indices){
       const [x,y]=midpoint(paths[index][cut-1],paths[index][cut]);
       context.beginPath();context.arc(x+.5,y+.5,Math.max(1.25,3.5/scale),0,2*Math.PI);context.fill();context.stroke();
     }
+    context.restore();
+  }
+}
+function drawSavedCenterline(id,scale){
+  for(const context of [previewCtx,locatorCtx]){
+    context.save();context.lineCap='round';context.lineJoin='round';context.lineWidth=2/scale;
+    for(const path of assets.correctedPaths[id])strokePath(context,path,SECTION_COLORS.unmodified);
     context.restore();
   }
 }
@@ -367,6 +386,7 @@ function points(){
   locator.dataset.fiberId=canvas.dataset.inspectedFiberId;
   if(active){
     const bounds=assets.reviewBounds.get(id);
+    const corrected=assets.correctedPaths[id];
     const detailed=(state.guided && obj.manual===null) || state.inspected!=null;
     const size=Math.max(1,1/scale);
     drawLocator(locatorCtx,bounds,scale,SELECTION_BLUE);
@@ -381,8 +401,16 @@ function points(){
       previewCtx.globalCompositeOperation='destination-out';
       previewCtx.drawImage(mask.surface,mask.x,mask.y);
       previewCtx.restore();
-      if(state.mode==='review')drawSamples(assets.centerlines[id],'rgba(12,24,42,.65)',size);
-      if(detailed && state.mode==='review'){
+      if(state.mode==='review' && !corrected)drawSamples(assets.centerlines[id],'rgba(12,24,42,.65)',size);
+    }
+    if(state.mode==='review'){
+      if(corrected)drawSavedCenterline(id,scale);
+      else if(obj.centerline_locked){
+        locatorCtx.fillStyle=SECTION_COLORS.unmodified;
+        for(const [x,y] of assets.centerlines[id]||[])locatorCtx.fillRect(x,y,1,1);
+        if(!mask)drawSamples(assets.centerlines[id],SECTION_COLORS.unmodified,size);
+      }
+      if(detailed && (mask || corrected)){
         drawSamples(assets.diameterPoints[id],'#ffca36',size);
         previewCtx.lineWidth=1.5/scale;
         previewCtx.strokeStyle='#102039';
@@ -500,13 +528,43 @@ $('showNeighbors').onchange=e=>{
 };
 function changeDraft(draft,message){
   state.correctionUndo.push(state.correctionDraft);state.correctionRedo=[];
-  state.correctionDraft=draft;points();correctionStatus(message);
+  state.correctionDraft=draft;points();controls();correctionStatus(message);
 }
+$('cleanBranches').onclick=()=>enqueue('preview_cleanup',{fiber_id:state.selected,cleanup_ratio:state.cleanupSensitivity/100});
+$('cleanup-settings').ontoggle=height;
+$('cleanupSensitivity').oninput=e=>{
+  state.cleanupSensitivity=Number(e.target.value);
+  $('cleanupRatioLabel').textContent=state.cleanupSensitivity+'%';
+};
+function stageCleanup(indices,ratio){
+  const previous=state.correctionDraft,draft=structuredClone(previous);
+  for(const key of Object.keys(draft.marks))if(draft.marks[key]==='cleanBranch')delete draft.marks[key];
+  let count=0;
+  for(const index of indices){
+    const key=sectionKey(index,0);
+    if(draft.cuts[index]?.length || draft.marks[key])continue;
+    draft.marks[key]='cleanBranch';count++;
+  }
+  draft.cleanupRatio=count?ratio:null;
+  if(JSON.stringify(draft.marks)!==JSON.stringify(previous.marks) || (count && ratio!==previous.cleanupRatio)){
+    state.correctionUndo.push(previous);state.correctionRedo=[];
+    state.correctionDraft=draft;
+  }
+  state.correctionNotice=count?
+    `${count} small ${count===1?'branch':'branches'} marked in red. Inspect both panes, then Apply Correction or Cancel.`:
+    'No small branches proposed. Inspect the original image before marking sections yourself.';
+}
+$('lockCenterline').onclick=()=>{
+  const action=correctionPreview()?.centerline_locked?'unlock_centerline':'lock_centerline';
+  enqueue(action,{fiber_id:state.selected});
+};
 $('applyCorrection').onclick=()=>{
-  const sections=[...correctionSections()].filter(section=>section.mark==='removeSection')
-    .map(({index,start,stop})=>[index,start,stop]);
+  const removals=[...correctionSections()].filter(section=>['removeSection','cleanBranch'].includes(section.mark));
+  const sections=removals.map(({index,start,stop})=>[index,start,stop]);
   if(!sections.length){correctionStatus('Mark a section for removal before applying a correction.');return;}
-  enqueue('branch_correction',{fiber_id:state.selected,sections});
+  const cleaned=removals.filter(section=>section.mark==='cleanBranch').map(section=>section.index);
+  enqueue('branch_correction',{fiber_id:state.selected,sections,
+    ...(cleaned.length?{cleaned_sections:cleaned,cleanup_ratio:state.correctionDraft.cleanupRatio}:{})});
 };
 $('resetCorrection').onclick=()=>{
   if(correctionPreview()?.has_correction){enqueue('restore_detection',{fiber_id:state.selected});return;}
@@ -541,7 +599,7 @@ function moveHistory(action){
   const undo=action==='undo';
   const [from,to]=undo?[state.correctionUndo,state.correctionRedo]:[state.correctionRedo,state.correctionUndo];
   if(from.length){
-    to.push(state.correctionDraft);state.correctionDraft=from.pop();points();
+    to.push(state.correctionDraft);state.correctionDraft=from.pop();points();controls();
     correctionStatus(undo?'Draft edit undone.':'Draft edit redone.');return;
   }
   const branch=correctionPreview();
@@ -598,6 +656,7 @@ function sectionDistance(point,section){
 function correctAt(event,surface){
   const branch=correctionPreview();
   if(!editable() || !branch?.sections.length){correctionStatus('Wait for the selected fiber to load before editing.');return;}
+  if(branch.centerline_locked){correctionStatus('Unlock the centerline before editing it.');return;}
   const point=imagePosition(event,surface).map(value=>value-.5);
   const scale=surface.getBoundingClientRect().width/surface.width,tolerance=8/scale;
   const draft=structuredClone(state.correctionDraft);
@@ -615,7 +674,9 @@ function correctAt(event,surface){
     const {index,cut}=nearest,existing=draft.cuts[index]||[];
     if(existing.includes(cut)){correctionStatus('A snip already exists here. Click another part of the centerline.');return;}
     const start=existing.filter(position=>position<cut).at(-1)??0;
-    const mark=draft.marks[sectionKey(index,start)];
+    const key=sectionKey(index,start);
+    let mark=draft.marks[key];
+    if(mark==='cleanBranch')draft.marks[key]=mark='removeSection';
     if(mark)draft.marks[sectionKey(index,cut)]=mark;
     draft.cuts[index]=[...existing,cut].sort((a,b)=>a-b);
     changeDraft(draft,'Fiber snipped. Both sections can now be marked separately.');return;
@@ -773,7 +834,8 @@ async function loadAssets(data){
       reviewBounds.set(Number(id),full);
     }
     return {original,baseCtx,width,height,labels,bounds,reviewBounds,hiddenMaskPixels,overlappingIds,
-      centerlines:data.centerlines||{},diameterPoints:data.diameter_points||{},sprites:new Map()};
+      centerlines:data.centerlines||{},correctedPaths:data.corrected_paths||{},
+      diameterPoints:data.diameter_points||{},sprites:new Map()};
   })();
   shared.assets.set(key,promise);
   // Bound decoded image memory, retaining only the two most recent geometries.
@@ -790,6 +852,7 @@ window.addEventListener('message',async event=>{
   if(state.guided===undefined)state.guided=true;
   if(state.showShort===undefined)state.showShort=true;
   if(state.showOverlay===undefined)state.showOverlay=true;
+  state.cleanupSensitivity??=60;
   let notice=data.message||'';
   if(state.inflight && data.ack_token===state.inflight.token){
     const {action}=state.inflight;
@@ -813,6 +876,10 @@ window.addEventListener('message',async event=>{
       state.selected=data.branch_preview.fiber_id;
       clearCorrectionDraft();
       state.refocusAfterRender=true;
+    }
+    if(data.event_ok && action==='preview_cleanup' && state.mode==='branch' &&
+        data.branch_preview?.fiber_id===state.selected){
+      stageCleanup(data.branch_preview.cleanup_sections||[],state.inflight.cleanup_ratio);
     }
     if(data.event_ok && state.guided && state.mode!=='branch' && ['undo','redo'].includes(state.inflight.action)){
       state.reviewInitialized=false;state.syncCursorAfterRender=true;

@@ -1,9 +1,12 @@
 """Exercise correction tools, synchronized canvases, and edited measurements."""
 import csv
+import math
 
 import numpy as np
 import tifffile
 from playwright.sync_api import expect
+from scipy.ndimage import distance_transform_edt
+from skimage.draw import disk
 import check_feedback_browser as checks
 
 
@@ -164,6 +167,169 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert float(saved[3]['mean_diameter_um']) > 0
     assert original_canvas.evaluate('c => c.toDataURL()') == original
     print('Snips, section marking from both panes at multiple zoom levels, mask edits, history, and manual review passed.', flush=True)
+
+    persistent_cleanup(browser, url, root, network_latency_ms)
+
+
+def persistent_cleanup(browser, url, root, network_latency_ms):
+    seeds = np.zeros((190, 190), bool)
+    xs = np.arange(20, 161)
+    seeds[np.rint(59 + 14 * np.sin((xs - 20) / 37)).astype(int), xs] = True
+    body = distance_transform_edt(~seeds) <= 5
+    body[disk((63, 44), 3, shape=body.shape)] = True
+    image = np.where(body, 45, 180).astype(np.uint8)
+    image[106:113, 22:88] = 45
+    image[87:138, 51:58] = 45
+    image[161:168, :29] = 45
+    source = root / 'curved-spur.tiff'
+    tifffile.imwrite(source, image)
+    page = checks.new_analysis_page(browser, network_latency_ms)
+    page.goto(url)
+    frame = page.frame_locator('iframe[title*="fiber_editor"]')
+    canvas = frame.locator('#image')
+    original = frame.locator('#original-image')
+    status = frame.locator('#status')
+    measurement = frame.locator('#measurement')
+    calibration = page.get_by_role('spinbutton', name='Calibration (µm/pixel)', exact=True)
+
+    def tool(name):
+        return frame.get_by_role('button', name=name, exact=True)
+
+    def analyze_at(value, upload=False):
+        if upload:
+            page.locator('input[type=file]').first.set_input_files(str(source))
+            page.get_by_text('Loaded image: curved-spur.tiff · 190 × 190 pixels', exact=True).wait_for()
+            scale_bar = page.get_by_role('combobox', name='Scale-bar review', exact=True)
+            if scale_bar.count():
+                checks.choose_streamlit_option(page, 'Scale-bar review', 'No exclusion needed (reviewed)')
+        calibration.fill(value)
+        calibration.press('Tab')
+        page.get_by_role('button', name='Analyze image', exact=True).click()
+        expect(canvas).to_have_attribute('data-editor-ready', 'true', timeout=30000)
+
+    def pixel_id(x, y):
+        return canvas.evaluate('(c,[x,y])=>assets.labels[y*c.width+x]', [x, y])
+
+    def select_original(x, y, fid):
+        original.click(position={'x': x+.5, 'y': y+.5})
+        expect(canvas).to_have_attribute('data-inspected-fiber-id', str(fid))
+        expect(canvas).to_have_attribute('data-pending-count', '0')
+
+    def mask_pixels(fid):
+        return canvas.evaluate('(_,id)=>Array.from(assets.labels.entries()).filter(([,v])=>v===id).map(([i])=>i)', fid)
+
+    def paths(fid):
+        return canvas.evaluate('(_,id)=>assets.correctedPaths[id]', fid)
+
+    def red_proposal():
+        return frame.locator('#outline-preview').evaluate('''c=>{
+            const p=c.getContext('2d').getImageData(45,62,1,1).data;
+            return p[0]>200 && p[1]<90 && p[2]<100;
+        }''')
+
+    def saved_rows():
+        with page.expect_download() as download:
+            page.get_by_role('button', name='Download measurable accepted fibers CSV', exact=True).click()
+        with open(download.value.path(), encoding='utf-8', newline='') as stream:
+            return {int(row['fiber_id']): row for row in csv.DictReader(stream)}
+
+    analyze_at('.02', upload=True)
+    base_id, crossing_id, border_id = pixel_id(90, 72), pixel_id(54, 109), pixel_id(5, 164)
+    assert len({base_id, crossing_id, border_id, 0}) == 4
+    pixels = mask_pixels(base_id)
+    crossing_pixels = mask_pixels(crossing_id)
+    source_pixels = original.evaluate('c=>c.toDataURL()')
+    select_original(90, 72, base_id)
+    tool('Fiber Correction Mode').click()
+    expect(tool('Clean Small Branches')).to_be_enabled()
+    frame.get_by_text('Small branch settings', exact=True).click()
+    sensitivity = frame.get_by_role('slider', name='Maximum branch length as a percentage of local fiber width')
+    sensitivity.fill('30')
+    tool('Clean Small Branches').click()
+    expect(status).to_contain_text('No small branches proposed')
+    sensitivity.fill('60')
+    tool('Clean Small Branches').click()
+    expect(status).to_contain_text('1 small branch marked')
+    assert red_proposal()
+    assert mask_pixels(base_id) == pixels and paths(base_id) is None
+    tool('Undo').click()
+    assert not red_proposal()
+    tool('Redo').click()
+    assert red_proposal()
+    tool('Apply Correction').click()
+    expect(status).to_contain_text('Correction saved')
+    expect(tool('Lock Centerline')).to_be_enabled()
+    fid = pixel_id(90, 72)
+    assert fid != base_id and mask_pixels(fid) == pixels
+    saved_path, = paths(fid)
+    assert [45, 62] not in saved_path
+    weighted_px = sum(math.dist(start, end) for start, end in zip(saved_path, saved_path[1:]))
+    expect(measurement).to_contain_text('Length ' + format(weighted_px*.02, '.5g') + ' µm')
+    tool('Lock Centerline').click()
+    expect(tool('Unlock Centerline')).to_have_attribute('aria-pressed', 'true')
+    expect(tool('Remove Section')).to_be_disabled()
+    expect(tool('Apply Correction')).to_be_disabled()
+    tool('Undo').click()
+    expect(tool('Lock Centerline')).to_be_enabled()
+    tool('Redo').click()
+    expect(tool('Unlock Centerline')).to_be_enabled()
+    tool('Cancel').click()
+    expect(measurement).to_contain_text('Centerline locked')
+
+    select_original(54, 109, crossing_id)
+    tool('Fiber Correction Mode').click()
+    tool('Clean Small Branches').click()
+    expect(status).to_contain_text('No small branches proposed')
+    original.click(position={'x': 54.5, 'y': 95.5})
+    expect(status).to_contain_text('Section marked for removal')
+    tool('Apply Correction').click()
+    expect(status).to_contain_text('possible overlapping fiber')
+    expect(measurement).to_contain_text('Length unavailable')
+    tool('Cancel').click()
+    assert mask_pixels(crossing_id) == crossing_pixels
+    canvas.click(position={'x': 5.5, 'y': 164.5})
+    expect(status).to_contain_text('Excluded: Image Boundary Contact')
+    assert pixel_id(5, 164) == border_id
+
+    select_original(90, 72, fid)
+    expect(measurement).to_contain_text('Centerline locked')
+    canvas.click(position={'x': 90.5, 'y': 72.5})
+    expect(status).to_contain_text(f'Fiber {fid} manually accepted.')
+    expect(canvas).to_have_attribute('data-pending-count', '0')
+    first = saved_rows()[fid]
+    assert first['centerline_locked'] == 'True' and first['centerline_source'] == 'manual_correction'
+    for value in ('.034', '.025', '.02'):
+        analyze_at(value)
+        select_original(90, 72, fid)
+        expect(measurement).to_contain_text('Length ' + format(weighted_px*float(value), '.5g') + ' µm')
+        expect(measurement).to_contain_text('Centerline locked')
+        assert paths(fid) == [saved_path] and mask_pixels(fid) == pixels
+    restored = saved_rows()[fid]
+    assert (restored['length_um'], restored['mean_diameter_um']) == (first['length_um'], first['mean_diameter_um'])
+    minimum = page.get_by_role('spinbutton', name='Minimum Fiber Length (nm)', exact=True)
+    minimum.fill('9000')
+    minimum.press('Enter')
+    expect(frame.locator('#review-progress')).to_contain_text('Selected measurable fibers: 0')
+    assert paths(fid) == [saved_path]
+    minimum.fill('200')
+    minimum.press('Enter')
+    expect(frame.locator('#review-progress')).to_contain_text('Selected measurable fibers: 1')
+
+    page.reload()
+    analyze_at('.02', upload=True)
+    select_original(90, 72, fid)
+    expect(measurement).to_contain_text('Centerline locked')
+    assert paths(fid) == [saved_path] and original.evaluate('c=>c.toDataURL()') == source_pixels
+    for layer in ('#original-locator', '#outline-preview'):
+        x, y = saved_path[len(saved_path)//2]
+        rgba = frame.locator(layer).evaluate('(c,[x,y])=>Array.from(c.getContext("2d").getImageData(x,y,1,1).data)', [x, y])
+        assert rgba[1] > 200 and rgba[2] > 200 and rgba[3] > 0, rgba
+    tool('Fiber Correction Mode').click()
+    tool('Unlock Centerline').click()
+    expect(tool('Lock Centerline')).to_be_enabled()
+    expect(tool('Remove Section')).to_be_enabled()
+    assert paths(fid) == [saved_path] and mask_pixels(fid) == pixels
+    print('Curved cleanup, overlap and boundary protection, persistent locking, repeated calibration, and reopen passed.', flush=True)
 
 
 if __name__ == '__main__':

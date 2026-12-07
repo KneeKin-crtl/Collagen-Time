@@ -1,14 +1,19 @@
 from io import BytesIO
+from dataclasses import replace
 import json
 from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.ndimage import distance_transform_edt
+from skimage.draw import disk
+from skimage.morphology import skeletonize
 
 from collagen.export import result_archive
 from collagen.feedback import FeedbackStore
-from collagen.pipeline import analyze
+from collagen.geometry import path_graph, skeleton_graph
+from collagen.pipeline import analyze, analyze_pixels, calibrate_analysis
 from collagen.review import ReviewSession
 from collagen.segmentation import ThresholdSegmenter
 from collagen.selection import SelectionFilters, select_baseline
@@ -81,7 +86,154 @@ def test_supported_crossing_is_protected(tmp_path):
     assert len(arms) == 4 and all(arm['evidence'] == 'supported' for arm in arms)
     with pytest.raises(ValueError, match='image evidence'):
         review.correct_branch(1, 0, 'training', 'crossing')
+    assert review.cleanup_preview(1, 1.) == []
+    paths = review.correction_preview(1)['sections']
+    with pytest.raises(ValueError, match='possible overlapping fiber'):
+        review.correct_sections(1, [[0, 0, len(paths[0])]], 'training', 'manual-crossing')
+    assert review.result.table.crossing_merge.item()
     assert len(review.store.history()) == 0
+
+
+def test_mask_that_regrows_spurs_keeps_exact_saved_graph_on_recalculation(tmp_path, monkeypatch):
+    line = np.zeros((120, 170), bool)
+    line[43, 18:147] = True
+    extension = np.zeros_like(line)
+    extension[43:62, 40] = True
+    body = distance_transform_edt(~line) <= 3
+    mask = body | (distance_transform_edt(~extension) <= 5)
+    original = np.where(body, 45, 180).astype(np.uint8)
+    pixels = analyze_pixels(original, segmenter=lambda _: mask)
+    baseline = calibrate_analysis(pixels, .02)
+    review = ReviewSession(baseline, FeedbackStore(tmp_path), 'spurs.png', filters=SelectionFilters())
+    sections = review.correction_preview(1)['sections']
+    arm = next(i for i, points in enumerate(sections) if max(y for _, y in points) > 55)
+    expected = path_graph(points for i, points in enumerate(sections) if i != arm)
+
+    def unexpected_thinning(*args):
+        pytest.fail('A saved correction must never be re-skeletonized.')
+
+    monkeypatch.setattr('collagen.geometry.skeletonize', unexpected_thinning)
+    fid = review.correct_sections(1, [[arm, 0, len(sections[arm])]], 'evaluation', 'remove-extension')
+    review.refresh()
+    result = review.result
+    # Reproduce the old failure on the exact resulting mask. The former
+    # re-skeletonization creates two new forks at the base of this broad cut.
+    _, _, trimmed_mask = result.manual_masks[0]
+    legacy_graph = skeleton_graph(skeletonize(trimmed_mask))
+    assert sum(len(edges) > 2 for edges in legacy_graph.values()) == 2
+    assert not (result.labels[55:] == fid).any()
+    assert np.all(result.labels[body] == fid)
+    preview = review.correction_preview(fid)
+    assert path_graph(preview['sections']) == expected
+    length = sum(sum(neighbors.values()) for neighbors in expected.values()) / 2 * .02
+    assert result.table.length_um.item() == pytest.approx(length)
+    assert result.table.verification_samples.item() > 0
+    assert result.table.review_state.item() == 'needs_review'
+    diameter = result.table.mean_diameter_um.item()
+
+    for calibration in [.02, .034, .02]:
+        reopened = ReviewSession(calibrate_analysis(pixels, calibration), FeedbackStore(tmp_path),
+                                 'spurs.png', filters=SelectionFilters())
+        assert reopened.correction_preview(fid) == preview
+        assert reopened.result.table.length_um.item() == pytest.approx(length * calibration / .02)
+        assert reopened.result.table.mean_diameter_um.item() == pytest.approx(diameter * calibration / .02)
+        np.testing.assert_array_equal(reopened.result.labels, result.labels)
+        np.testing.assert_array_equal(reopened.result.original, original)
+
+
+def test_curved_spur_cleanup_preserves_mask_and_lock_is_reversible(tmp_path):
+    seeds = np.zeros((138, 190), bool)
+    xs = np.arange(20, 161)
+    seeds[np.rint(59 + 14 * np.sin((xs - 20) / 37)).astype(int), xs] = True
+    mask = distance_transform_edt(~seeds) <= 5
+    mask[disk((63, 44), 3, shape=mask.shape)] = True
+    original = np.where(mask, 45, 180).astype(np.uint8)
+    baseline = analyze(original, .02, segmenter=lambda _: mask)
+    review = ReviewSession(baseline, FeedbackStore(tmp_path), 'curved-spur.png', filters=SelectionFilters())
+    assert review.cleanup_preview(1, .3) == []
+    proposal = review.cleanup_preview(1)
+    assert len(proposal) == 1
+    branch, = proposal
+    preview = review.correction_preview(1)
+    assert len(preview['sections']) == 3 and not preview['valid_length']
+    removal = [[branch, 0, len(preview['sections'][branch])]]
+    with pytest.raises(ValueError, match='Preview small branches'):
+        review.correct_sections(1, removal, 'evaluation', 'forged-proposal', cleaned=proposal, ratio=.3)
+    assert len(review.store.history()) == 0
+    fid = review.correct_sections(1, removal, 'evaluation', 'clean', cleaned=proposal, ratio=.6)
+    review.refresh()
+    corrected = review.correction_preview(fid)
+    assert len(corrected['sections']) == 1
+    np.testing.assert_array_equal(review.result.mask, mask)
+    retained = path_graph(corrected['sections'])
+    assert retained == path_graph(path for i, path in enumerate(preview['sections']) if i != branch)
+    stations = tuple(review.result.diameter_points[fid].T)
+    expected_width = np.mean(2 * distance_transform_edt(mask)[stations]) * .02
+    assert review.result.table.mean_diameter_um.item() == pytest.approx(expected_width)
+    review.correct(fid, 'accepted', 'evaluation')
+    review.refresh()
+    accepted = review.result.table.iloc[0]
+    review.lock_centerline(fid, True, 'lock')
+    review.refresh()
+    assert review.correction_preview(fid) == {**corrected, 'centerline_locked': True}
+    assert review.result.table.last_correction_id.item() == accepted.last_correction_id
+    assert review.result.table.manual_classification.item() == 'accepted'
+    assert review.result.summary['accepted_measurement_count'] == 1
+    with pytest.raises(ValueError, match='Unlock the centerline'):
+        review.correct_sections(fid, [[0, 1, 4]], 'evaluation', 'blocked')
+    with pytest.raises(ValueError, match='Unlock the centerline'):
+        review.restore_detection(fid, 'evaluation', 'blocked-reset')
+    reopened = ReviewSession(baseline, FeedbackStore(tmp_path), 'curved-spur.png', filters=SelectionFilters())
+    assert reopened.correction_preview(fid)['centerline_locked']
+    reopened.set_filters(replace(reopened.filters, min_length_um=10.))
+    assert reopened.result.table.centerline_locked.item() and reopened.result.table.length_excluded.item()
+    assert reopened.result.summary['accepted_measurement_count'] == 0
+    assert reopened.correction_preview(fid)['sections'] == corrected['sections']
+    reopened.set_filters(SelectionFilters())
+    assert review.store.undo(review.analysis_key, correction_root=1)
+    reopened.refresh()
+    assert reopened.correction_preview(fid) == corrected
+    assert review.store.redo(review.analysis_key, correction_root=1)
+    reopened.refresh()
+    assert reopened.correction_preview(fid)['centerline_locked']
+
+    with ZipFile(BytesIO(result_archive(reopened.result))) as archive:
+        old, new = json.loads(archive.read('branch_corrections.json'))
+        assert new['centerline_paths_xy'] == corrected['sections']
+        assert new['centerline_locked'] and new['final_manual_classification'] == 'accepted'
+        assert new['cleaned_sections_xy'] == new['centerline_only_removed_sections_xy'] == new['removed_sections_xy']
+        assert old['centerline_xy'] != new['centerline_xy']
+        with np.load(BytesIO(archive.read('branch_masks.npz'))) as masks:
+            np.testing.assert_array_equal(masks[old['mask_key']], masks[new['mask_key']])
+    reopened.lock_centerline(fid, False, 'unlock')
+    reopened.refresh()
+    assert reopened.correction_preview(fid) == corrected
+
+
+def test_legacy_correction_reopens_from_recorded_pixels(tmp_path, monkeypatch):
+    review = fixture(tmp_path)
+    fid = remove_unsupported(review, 1)
+    review.correct(fid, 'accepted', 'training')
+    review.refresh()
+    before = review.correction_preview(fid)
+    with review.store.connect() as con:
+        # A saved review from before this change carries centerline pixels and
+        # measurements, and its schema has no lock column.
+        con.execute('UPDATE objects SET measurement=json_remove(measurement, ?) WHERE fiber_id=?',
+                    ('$._centerline_paths_xy', fid))
+        con.execute('ALTER TABLE objects DROP COLUMN centerline_locked')
+
+    def unexpected_thinning(*args):
+        pytest.fail('Opening an older correction must use its saved measured pixels.')
+
+    monkeypatch.setattr('collagen.geometry.skeletonize', unexpected_thinning)
+    reopened = ReviewSession(review.baseline, FeedbackStore(tmp_path), 'branch.png', filters=SelectionFilters())
+    assert reopened.correction_preview(fid) == before
+    assert reopened.result.table.centerline_source.item() == 'legacy_correction'
+    assert reopened.result.table.manual_classification.item() == 'accepted'
+    reopened.lock_centerline(fid, True, 'lock-legacy')
+    reopened.refresh()
+    assert reopened.correction_preview(fid) == {**before, 'centerline_locked': True}
 
 
 def test_manual_sections_trim_the_mask_and_remeasure_only_the_retained_path(tmp_path):

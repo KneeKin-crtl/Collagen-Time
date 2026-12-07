@@ -65,6 +65,8 @@ def feedback_directory():
     return base / 'CollagenFiberAnalyzer' / 'feedback'
 
 
+CENTERLINE_LOCK_ACTIONS = ('lock_centerline', 'unlock_centerline')
+
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 INSERT OR IGNORE INTO meta VALUES ('schema_version', 1), ('revision', 0);
@@ -83,6 +85,7 @@ CREATE TABLE IF NOT EXISTS objects (
  original_model_id TEXT, bbox TEXT NOT NULL, mask BLOB NOT NULL, features TEXT NOT NULL,
  measurement TEXT NOT NULL, manual_classification TEXT CHECK(manual_classification IN ('accepted','rejected')),
  active INTEGER NOT NULL DEFAULT 1, state_event INTEGER,
+ centerline_locked INTEGER NOT NULL DEFAULT 0 CHECK(centerline_locked IN (0,1)),
  UNIQUE(analysis_key, fiber_id));
 CREATE TABLE IF NOT EXISTS events (
  event_id INTEGER PRIMARY KEY, analysis_key TEXT NOT NULL REFERENCES analyses,
@@ -112,12 +115,15 @@ class FeedbackStore:
         self.path = self.directory / 'feedback.sqlite3'
         with self.connect() as con:
             con.executescript(SCHEMA)
+            con.execute('BEGIN IMMEDIATE')
             if con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] != 1:
                 raise ValueError('Unsupported feedback database version. Preserve this database before upgrading.')
             # Additive migration keeps existing corrections, models and legacy
             # Undo chains intact. Older code ignores the optional audit column.
             if 'selection_context' not in {row['name'] for row in con.execute('PRAGMA table_info(events)')}:
                 con.execute('ALTER TABLE events ADD COLUMN selection_context TEXT')
+            if 'centerline_locked' not in {row['name'] for row in con.execute('PRAGMA table_info(objects)')}:
+                con.execute('ALTER TABLE objects ADD COLUMN centerline_locked INTEGER NOT NULL DEFAULT 0 CHECK(centerline_locked IN (0,1))')
 
     @contextmanager
     def connect(self):
@@ -215,7 +221,7 @@ class FeedbackStore:
 
     @staticmethod
     def event(con, analysis_key, obj, action, label, active, automatic, model_id, token, undo_target=None,
-              selection_context=None):
+              selection_context=None, *, centerline_locked=None):
         cursor = con.execute('''INSERT INTO events
             (analysis_key,object_key,action,before_classification,after_classification,before_active,
              after_active,automatic_classification,model_id,undo_target,event_token,created_at,selection_context)
@@ -223,8 +229,14 @@ class FeedbackStore:
                              (analysis_key, obj['object_key'], action, obj['manual_classification'], label,
                               obj['active'], active, automatic, model_id, undo_target, token, FeedbackStore.now(),
                               dumps(selection_context) if selection_context is not None else None))
-        con.execute('UPDATE objects SET manual_classification=?,active=?,state_event=? WHERE object_key=?',
-                    (label, active, cursor.lastrowid, obj['object_key']))
+        if centerline_locked is None:
+            con.execute('UPDATE objects SET manual_classification=?,active=?,state_event=? WHERE object_key=?',
+                        (label, active, cursor.lastrowid, obj['object_key']))
+        else:
+            # Geometry protection changes neither the review label nor which
+            # classification event is linked to training/evaluation samples.
+            con.execute('UPDATE objects SET centerline_locked=? WHERE object_key=?',
+                        (int(centerline_locked), obj['object_key']))
         return cursor.lastrowid
 
     def correct(self, analysis_key, fiber_id, label, role, automatic, model_id=None, token=None,
@@ -254,6 +266,23 @@ class FeedbackStore:
         if expected is not None and con.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0] != expected:
             raise ValueError('The review changed. Try again on the refreshed image.')
 
+    def set_centerline_lock(self, analysis_key, fiber_id, locked, token, expected_revision, automatic):
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            if con.execute('SELECT 1 FROM events WHERE event_token=?', (token,)).fetchone():
+                return False
+            self.check_revision(con, expected_revision)
+            obj = con.execute('SELECT * FROM objects WHERE analysis_key=? AND fiber_id=? AND active=1',
+                              (analysis_key, fiber_id)).fetchone()
+            if not obj:
+                raise ValueError('Select an active fiber to change its centerline lock.')
+            if bool(obj['centerline_locked']) == locked:
+                return False
+            self.event(con, analysis_key, obj, 'lock_centerline' if locked else 'unlock_centerline',
+                       obj['manual_classification'], obj['active'], automatic, None, token, centerline_locked=locked)
+            self.bump(con)
+        return True
+
     def add(self, analysis_key, obj, role, token=None, expected_revision=None, selection_context=None, *, action="outline"):
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
@@ -281,7 +310,7 @@ class FeedbackStore:
         undo, redo = [], []
         for row in con.execute('SELECT * FROM events WHERE analysis_key=? ORDER BY event_id', (analysis_key,)):
             event = dict(row)
-            if event['action'] in ('classification', 'outline', 'branch_correction', 'restore_detection'):
+            if event['action'] in ('classification', 'outline', 'branch_correction', 'restore_detection', *CENTERLINE_LOCK_ACTIONS):
                 undo.append((event, event['event_id']))
                 redo.clear()
             elif event['action'] in ('undo', 'redo'):
@@ -309,13 +338,18 @@ class FeedbackStore:
                 return False
             event, head = stack[-1]
             obj = con.execute('SELECT * FROM objects WHERE object_key=?', (event['object_key'],)).fetchone()
-            if correction_root is not None and (event['action'] not in ('branch_correction', 'restore_detection')
-                    or json.loads(obj['measurement'])['correction_root_id'] != correction_root):
+            lock_event = event['action'] in CENTERLINE_LOCK_ACTIONS
+            if correction_root is not None and (event['action'] not in ('branch_correction', 'restore_detection', *CENTERLINE_LOCK_ACTIONS)
+                    or json.loads(obj['measurement']).get('correction_root_id', obj['fiber_id']) != correction_root):
                 return False
             state = 'before' if action == 'undo' else 'after'
+            lock = None
+            if lock_event:
+                lock = event['action'] == ('lock_centerline' if action == 'redo' else 'unlock_centerline')
             self.event(con, analysis_key, obj, action, event[state + '_classification'], event[state + '_active'],
                        event['automatic_classification'], event['model_id'], token or uuid.uuid4().hex, head,
-                       json.loads(event['selection_context']) if event.get('selection_context') else None)
+                       json.loads(event['selection_context']) if event.get('selection_context') else None,
+                       centerline_locked=lock)
             self.bump(con)
         return True
 

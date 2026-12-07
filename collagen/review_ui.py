@@ -8,7 +8,7 @@ import streamlit as st
 
 from .editor import fiber_editor, editor_assets, editor_objects, label_sprite
 from .export import csv_bytes
-from .feedback import FeedbackStore, fingerprint, feedback_directory, image_identity
+from .feedback import CENTERLINE_LOCK_ACTIONS, FeedbackStore, fingerprint, feedback_directory, image_identity
 from .learning import retrain
 from .review import ReviewSession
 from .id_labels import fiber_id_layout
@@ -170,6 +170,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
         if isinstance(event, dict):
             st.session_state[ack_key] = event.get('token')
         try:
+            action = event.get('action')
             asset_key = fingerprint(review.analysis_key, review._mask_signature)
             if event.get('action') != 'request_assets' and event.get('asset_key') == asset_key:
                 known = event.get('known_sprites', [])
@@ -181,11 +182,14 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                     raise ValueError('Refresh image layers on the current review.')
                 st.session_state.pop('editor_assets_ack-' + asset_key, None)
                 selected = None
-            elif event.get('action') == 'inspect_branch':
+            elif action in ('inspect_branch', 'preview_cleanup'):
                 if event.get('context') != review.context or type(event.get('fiber_id')) is not int:
                     raise ValueError('Select a fiber in the current image review.')
                 selected = event['fiber_id']
-                st.session_state[branch_key] = (review.context, review.correction_preview(selected))
+                preview = review.correction_preview(selected)
+                if action == 'preview_cleanup':
+                    preview['cleanup_sections'] = review.cleanup_preview(selected, event.get('cleanup_ratio'))
+                st.session_state[branch_key] = (review.context, preview)
             elif event.get('action') == 'select':
                 if event.get('context') != review.context:
                     raise ValueError('Select a fiber in the current image review.')
@@ -198,7 +202,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                 selected = save_reference_outline(review,event)
             else:
                 selected = review.handle_event(event, role)
-            if event.get('action') in ('branch_correction', 'restore_detection') or (selected and
+            if action in ('branch_correction', 'restore_detection', *CENTERLINE_LOCK_ACTIONS) or (selected and
                     event.get('action') in ('undo', 'redo') and type(event.get('root_id')) is int):
                 review.refresh()
                 if event['action'] in ('undo', 'redo'):
@@ -220,6 +224,9 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                     st.session_state['review-view-' + key] = event['view_mode']
             message = ('Image layers restored.' if event.get('action') == 'request_assets' else
                        'Fiber selected for inspection.' if event.get('action') in ('select', 'inspect_branch') else
+                       'Small branch preview ready.' if action == 'preview_cleanup' else
+                       'Centerline locked.' if action == 'lock_centerline' else
+                       'Centerline unlocked. Saved corrections are still protected.' if action == 'unlock_centerline' else
                        'Independent reference saved; predictions and measurements unchanged.' if event.get('action') == 'reference_outline' else
                        'Original detection restored.' if event.get('action') == 'restore_detection' else
                        f'Saved correction {"undone" if event["action"] == "undo" else "redone"}.'

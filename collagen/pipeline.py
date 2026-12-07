@@ -35,6 +35,7 @@ class Analysis:
     id_labels: list | None = None
     diameter_points: dict = field(default_factory=dict)
     branch_history: list = field(default_factory=list)
+    corrected_paths: dict = field(default_factory=dict)
 
 
 @dataclass

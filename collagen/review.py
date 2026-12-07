@@ -11,8 +11,9 @@ from .exclusions import (BOUNDARY_REASON, LENGTH_REASON, MINIMUM_FIBER_LENGTH_NM
                          automatic_exclusion_rows, below_minimum_length, boundary_metadata,
                          boundary_rows, overlap_pixels)
 from .feedback import fingerprint, image_identity, pack_mask, unpack_mask
-from .geometry import measure
-from .branches import centerline_sections, inspect_branches, remove_sections, remove_terminal_arm
+from .geometry import measure, path_graph, skeleton_graph
+from .branches import (DEFAULT_CLEANUP_RATIO, assess_branches, centerline_sections,
+                       cleanup_ratio, remove_sections)
 from .morphology import DEFAULTS, FIELDS, exclusion_reasons, shape_features
 from .learning import object_features, predict
 from .pipeline import Analysis, DISTANCE_FIELDS
@@ -221,6 +222,10 @@ class ReviewSession:
             if boundary:
                 manual, automatic, source = None, 'rejected', 'boundary_exclusion'
             row.setdefault('manual_branch_correction', False)
+            row['centerline_locked'] = bool(obj['centerline_locked'])
+            row['centerline_source'] = ('manual_correction' if '_centerline_paths_xy' in row else
+                                        'legacy_correction' if row['manual_branch_correction'] else
+                                        'manual_outline' if obj['kind'] == 'manual' else 'automatic_detection')
             pending_correction = row['manual_branch_correction'] and manual is None
             decision = 'rejected' if pending_correction else manual or automatic
             row.update(image_id=self.image_name, fiber_id=obj['fiber_id'],
@@ -277,9 +282,13 @@ class ReviewSession:
         manual_masks = [(o['fiber_id'], o['bbox'], unpack_mask(o['mask'], o['bbox'])) for o in manuals]
         centerlines = dict(b.centerlines)
         diameter_points = dict(b.diameter_points)
+        corrected_paths = {}
         for obj in visible_manuals:
             measurement, fid = obj['measurement'], obj['fiber_id']
             centerlines[fid] = np.asarray(measurement['_centerline_xy'], np.int32).reshape(-1, 2)[:, ::-1]
+            if '_centerline_paths_xy' in measurement:
+                corrected_paths[fid] = [np.asarray(path, np.int32)[:, ::-1]
+                                        for path in measurement['_centerline_paths_xy']]
             if '_diameter_points_xy' in measurement:
                 diameter_points[fid] = np.asarray(measurement['_diameter_points_xy'], np.int32).reshape(-1, 2)[:, ::-1]
         for row in rows:
@@ -290,6 +299,7 @@ class ReviewSession:
             row['included_in_measurement_statistics'] = row['classification'] == 'accepted' and row['measurement_status'] == 'measurable'
             row.pop('_centerline_xy', None)
             row.pop('_diameter_points_xy', None)
+            row.pop('_centerline_paths_xy', None)
         table = pd.DataFrame(rows) if rows else self.empty_table()
         settings = (self.filters.verification if self.filters is not None else
                     VerificationSettings(**b.parameters.get('verification_settings', {})))
@@ -301,7 +311,8 @@ class ReviewSession:
                 self._verification_evidence = verify_candidates(
                     b.original, labels, table, centerlines, settings,
                     bright=b.parameters['segmentation'].get('bright', False), overlaps=overlaps,
-                    base_labels=b.labels, outlines={fid: (bbox, mask) for fid, bbox, mask in manual_masks})
+                    base_labels=b.labels, outlines={fid: (bbox, mask) for fid, bbox, mask in manual_masks},
+                    corrected_paths=corrected_paths)
             self._verification_key = verification_key
         table = with_evidence(table, self._verification_evidence)
         if self.filters is not None:
@@ -380,7 +391,8 @@ class ReviewSession:
         mask = labels > 0 if self.replaced_roots else b.mask
         return Analysis(b.original, mask, labels, annotation, table, summary, parameters,
                         baseline_labels=b.labels, manual_masks=manual_masks, id_labels=id_labels,
-                        centerlines=centerlines, diameter_points=diameter_points, branch_history=self.branch_history)
+                        centerlines=centerlines, diameter_points=diameter_points, branch_history=self.branch_history,
+                        corrected_paths=corrected_paths)
 
     def empty_table(self):
         table = self.baseline.table.copy()
@@ -447,7 +459,7 @@ class ReviewSession:
         mask, bbox = polygon_mask(points, self.baseline.original.shape)
         return self.save_mask_edit(mask, bbox, role, token)
 
-    def save_mask_edit(self, mask, bbox, role, token, correction=None):
+    def save_mask_edit(self, mask, bbox, role, token, correction=None, *, centerline_paths=None):
         y0, x0, y1, x1 = bbox
         b = self.baseline
         boundary = boundary_metadata(bbox, b.original.shape, b.parameters.get('boundary_margin_px', 0),
@@ -462,7 +474,7 @@ class ReviewSession:
                      and masks_overlap(selected, o)]
         if conflicts:
             raise ValueError(f'The outline overlaps accepted objects {conflicts}. Reject them explicitly first; other objects are never changed silently.')
-        m = measure(mask, 1., b.parameters['endpoint_exclusion_px'])
+        m = measure(mask, 1., b.parameters['endpoint_exclusion_px'], centerline_paths=centerline_paths)
         if correction is None and below_minimum_length(m['length_um'] * b.parameters['calibration_um_per_px'], self.minimum_length_um):
             raise ValueError(LENGTH_REASON)
         flags, status = classify(m, False, int(mask.sum()), b.parameters['min_area_px'])
@@ -507,66 +519,143 @@ class ReviewSession:
             raise ValueError('This mask overlaps a newer outline. Inspect it before editing.')
         return obj, mask, row.iloc[0]
 
-    def branch_data(self, fiber_id):
+    def editable_graph(self, obj, mask):
+        fiber_id = obj['fiber_id']
+        offset = obj['bbox'][:2]
+        paths = self.result.corrected_paths.get(fiber_id)
+        if paths is not None:
+            return path_graph(path - offset for path in paths)
+        # Baseline and older reviews already have measured skeleton pixels.
+        # Recover their original links from those pixels, never from a new thinning.
+        points = self.result.centerlines.get(fiber_id, np.empty((0, 2), dtype=int)) - offset
+        raster = np.zeros_like(mask)
+        raster[tuple(points.T)] = True
+        return skeleton_graph(raster)
+
+    def branch_data(self, fiber_id, *, editing=False):
         obj, mask, _ = self.correction_target(fiber_id)
-        y0, x0, _, _ = obj['bbox']
+        if editing and obj['centerline_locked']:
+            raise ValueError('Unlock the centerline before editing it.')
+        graph = self.editable_graph(obj, mask)
+        sections = centerline_sections(graph)
         settings = (self.filters.verification if self.filters else
                     VerificationSettings(**self.baseline.parameters.get('verification_settings', {})))
-        graph, arms = inspect_branches(self.baseline.original, self.result.labels, fiber_id, mask, (y0, x0), settings,
-                                       self.baseline.parameters['segmentation'].get('bright', False))
-        return obj, mask, graph, arms
+        assessments = assess_branches(self.baseline.original, self.result.labels, fiber_id, mask, obj['bbox'][:2],
+                                      graph, sections, settings, self.baseline.parameters['segmentation'].get('bright', False))
+        return obj, mask, graph, sections, assessments
 
     def branch_preview(self, fiber_id):
-        obj, _, graph, arms = self.branch_data(fiber_id)
+        obj, _, graph, sections, assessments = self.branch_data(fiber_id)
         y0, x0, _, _ = obj['bbox']
         return dict(fiber_id=fiber_id, root_id=obj['measurement'].get('correction_root_id', fiber_id), has_correction='correction_root_id' in obj['measurement'],
                     endpoints=[[int(x+x0), int(y+y0)] for (y, x), links in graph.items() if len(links) == 1],
                     junctions=[[int(x+x0), int(y+y0)] for (y, x), links in graph.items() if len(links) > 2],
-                    branches=[dict(points=(path[:, ::-1] + (x0, y0)).tolist(), evidence=evidence)
-                              for path, evidence in arms])
+                    branches=[dict(points=(sections[index][:, ::-1] + (x0, y0)).tolist(), evidence=info.evidence)
+                              for index, info in assessments.items()])
 
     def correction_preview(self, fiber_id):
         obj, mask, row = self.correction_target(fiber_id)
         y0, x0, _, _ = obj['bbox']
-        return dict(fiber_id=fiber_id, root_id=obj['measurement'].get('correction_root_id', fiber_id), has_correction='correction_root_id' in obj['measurement'],
-                    sections=[(path[:, ::-1] + (x0, y0)).tolist() for path in centerline_sections(mask)],
+        return dict(fiber_id=fiber_id, root_id=obj['measurement'].get('correction_root_id', fiber_id),
+                    has_correction='correction_root_id' in obj['measurement'],
+                    centerline_locked=bool(obj['centerline_locked']),
+                    sections=[(path[:, ::-1] + (x0, y0)).tolist()
+                              for path in centerline_sections(self.editable_graph(obj, mask))],
                     valid_length=bool(np.isfinite(row.length_um)),
                     valid_diameter=bool(np.isfinite(row.mean_diameter_um)))
 
+    def cleanup_preview(self, fiber_id, ratio=DEFAULT_CLEANUP_RATIO):
+        ratio = cleanup_ratio(ratio)
+        _, _, _, _, assessments = self.branch_data(fiber_id, editing=True)
+        return [index for index, info in assessments.items() if info.cleanup_eligible and info.length_to_width <= ratio]
+
     def correct_branch(self, fiber_id, index, role, token):
-        obj, mask, graph, arms = self.branch_data(fiber_id)
+        obj, mask, graph, sections, assessments = self.branch_data(fiber_id, editing=True)
+        arms = list(assessments)
         if type(index) is not int or not 0 <= index < len(arms):
             raise ValueError('Select one terminal branch.')
-        path, evidence = arms[index]
-        if evidence != 'unsupported':
+        section = arms[index]
+        if assessments[section].evidence != 'unsupported':
             raise ValueError('This arm has image evidence or uncertain boundaries. Use the outline tool for overlaps.')
-        corrected = remove_terminal_arm(mask, graph, path)
-        return self.save_branch_revision(obj, mask, corrected, [path], role, token)
+        return self.edit_sections(obj, mask, graph, sections, assessments, [[section, 0, len(sections[section])]],
+                                  role, token)
 
-    def correct_sections(self, fiber_id, ranges, role, token):
-        obj, mask, _ = self.correction_target(fiber_id)
-        corrected, paths = remove_sections(mask, centerline_sections(mask), ranges)
-        return self.save_branch_revision(obj, mask, corrected, paths, role, token)
+    def correct_sections(self, fiber_id, ranges, role, token, *, cleaned=None, ratio=None):
+        obj, mask, graph, sections, assessments = self.branch_data(fiber_id, editing=True)
+        return self.edit_sections(obj, mask, graph, sections, assessments, ranges, role, token,
+                                  cleaned=cleaned, ratio=ratio)
 
-    def save_branch_revision(self, obj, mask, corrected, paths, role, token):
-        removed = dict(bbox=obj['bbox'], mask=pack_mask(mask & ~corrected))
-        if any(other is not obj and masks_overlap(removed, other) for other in self.objects):
-            raise ValueError('The proposed cut shares pixels with another recorded mask.')
+    def edit_sections(self, obj, mask, graph, sections, assessments, ranges, role, token, *, cleaned=None, ratio=None):
+        internal = {index for index, info in assessments.items() if info.internal}
+        corrected, retained, removed = remove_sections(mask, sections, ranges, preserve_mask=internal)
+        removed_indices = {index for index, _ in removed}
+        edited_graph = path_graph(retained)
+        if any(info.protected and (index in removed_indices
+                                   or len(edited_graph.get(info.junction, {})) < len(graph[info.junction]))
+               for index, info in assessments.items()):
+            raise ValueError('Original pixels show a possible overlapping fiber. Keep the overlapping sections for review, or outline an individual fiber.')
+        if corrected is not mask:
+            for index in removed_indices:
+                info = assessments.get(index)
+                if info is None or info.junction_pixels is None:
+                    continue
+                # Restore only body pixels at an isolated cut. A second cut
+                # at this junction may intentionally change the body itself.
+                touches_junction = any(info.junction in (tuple(sections[i][0]), tuple(sections[i][-1]))
+                                       for i in removed_indices - {index})
+                if not touches_junction and len(edited_graph.get(info.junction, {})) == 2:
+                    corrected[tuple(info.junction_pixels.T)] = True
+        cleaned_indices = set()
+        if cleaned is not None:
+            ratio = cleanup_ratio(ratio)
+            if not isinstance(cleaned, list) or any(
+                    type(index) is not int or index not in internal or not assessments[index].cleanup_eligible
+                    or assessments[index].length_to_width > ratio or [index, 0, len(sections[index])] not in ranges
+                    for index in cleaned):
+                raise ValueError('Preview small branches again before applying cleanup.')
+            cleaned_indices.update(cleaned)
+        return self.save_branch_revision(obj, mask, corrected, centerline_sections(edited_graph), removed,
+                                         internal, cleaned_indices, ratio, role, token)
+
+    def save_branch_revision(self, obj, mask, corrected, retained, removed, internal, cleaned, ratio, role, token):
+        if corrected is not mask:
+            removed_mask = dict(bbox=obj['bbox'], mask=pack_mask(mask & ~corrected))
+            if any(other is not obj and masks_overlap(removed_mask, other) for other in self.objects):
+                raise ValueError('The proposed cut shares pixels with another recorded mask.')
         y0, x0, _, _ = obj['bbox']
         y, x = np.nonzero(corrected)
         bbox = (int(y.min()+y0), int(x.min()+x0), int(y.max()+y0+1), int(x.max()+x0+1))
         fiber_id = obj['fiber_id']
-        sections = [(path[:, ::-1] + (x0, y0)).tolist() for path in paths]
+        sections = [(index, (path[:, ::-1] + (x0, y0)).tolist()) for index, path in removed]
         correction = dict(manual_branch_correction=True, correction_root_id=obj['measurement'].get('correction_root_id', fiber_id),
-                          correction_parent_id=fiber_id, removed_sections_xy=sections,
-                          removed_branch_xy=[point for section in sections for point in section])
-        return self.save_mask_edit(corrected[y.min():y.max()+1, x.min():x.max()+1], bbox, role, token, correction)
+                          correction_parent_id=fiber_id,
+                          _centerline_paths_xy=[(path[:, ::-1] + (x0, y0)).tolist() for path in retained],
+                          removed_sections_xy=[path for _, path in sections],
+                          removed_branch_xy=[point for _, path in sections for point in path],
+                          centerline_only_removed_sections_xy=[path for index, path in sections if index in internal],
+                          cleaned_sections_xy=[path for index, path in sections if index in cleaned],
+                          cleanup_max_branch_width_ratio=ratio if cleaned else None)
+        local_paths = [path - (y.min(), x.min()) for path in retained]
+        return self.save_mask_edit(corrected[y.min():y.max()+1, x.min():x.max()+1], bbox, role, token, correction,
+                                   centerline_paths=local_paths)
+
+    def lock_centerline(self, fiber_id, locked, token):
+        obj, _, row = self.correction_target(fiber_id)
+        if 'correction_root_id' not in obj['measurement']:
+            raise ValueError('Apply a correction before locking its centerline.')
+        if locked and not np.isfinite([row.length_um, row.mean_diameter_um]).all():
+            raise ValueError('Resolve the fiber geometry before locking its centerline.')
+        self.store.set_centerline_lock(self.analysis_key, fiber_id, locked, token, self.revision,
+                                       row.automatic_classification)
+        return fiber_id
 
     def restore_detection(self, fiber_id, role, token):
         obj = next((item for item in self.objects if item['fiber_id'] == fiber_id), None)
         correction = obj['measurement'] if obj else {}
         if 'correction_root_id' not in correction:
             raise ValueError('Select a corrected fiber to restore its original mask.')
+        if obj['centerline_locked']:
+            raise ValueError('Unlock the centerline before resetting the correction.')
         root = next(item for item in self.branch_history if item['fiber_id'] == correction['correction_root_id'])
         bbox = tuple(root['bbox'])
         marker = dict(root, kind='manual', object_key=fingerprint(self.analysis_key, 'restore', token),
@@ -586,14 +675,17 @@ class ReviewSession:
             if 'root_id' in event and (type(root) is not int or root <= 0):
                 raise ValueError('Select a fiber to change its correction history.')
             return getattr(self.store, event['action'])(self.analysis_key, self.revision, event['token'], correction_root=root)
-        if event.get('action') in ('branch_correction', 'restore_detection'):
+        if event.get('action') in ('branch_correction', 'restore_detection', 'lock_centerline', 'unlock_centerline'):
             fiber_id = event.get('fiber_id')
             if type(fiber_id) is not int or fiber_id <= 0:
                 raise ValueError('Select a valid fiber ID.')
             if event['action'] == 'restore_detection':
                 return self.restore_detection(fiber_id, role, event['token'])
+            if event['action'] in ('lock_centerline', 'unlock_centerline'):
+                return self.lock_centerline(fiber_id, event['action'] == 'lock_centerline', event['token'])
             if 'sections' in event:
-                return self.correct_sections(fiber_id, event['sections'], role, event['token'])
+                return self.correct_sections(fiber_id, event['sections'], role, event['token'],
+                                             cleaned=event.get('cleaned_sections'), ratio=event.get('cleanup_ratio'))
             return self.correct_branch(fiber_id, event.get('branch'), role, event['token'])
         if event.get('action') == 'outline':
             return self.add_outline(event.get('points'), role, event['token'])

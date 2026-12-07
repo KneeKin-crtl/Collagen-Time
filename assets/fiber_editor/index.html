@@ -44,6 +44,7 @@
 <div id="mode-label" role="status">Review mode · left-click approves / right-click rejects</div>
 <div id="branch-tools" hidden>
  <div class="button-row" role="group" aria-label="Fiber correction tools">
+  <button id="cleanBranches">Clean Small Branches</button>
   <button id="snipFiber"><span aria-hidden="true">✂</span> Snip Fiber</button>
   <button id="keepSection"><span aria-hidden="true">✓</span> Keep Section</button>
   <button id="removeSection"><span aria-hidden="true">−</span> Remove Section</button>
@@ -51,14 +52,21 @@
   <button id="correctionRedo"><span aria-hidden="true">↷</span> Redo</button>
   <button id="resetCorrection"><span aria-hidden="true">⟳</span> Reset</button>
   <button id="applyCorrection"><span aria-hidden="true">✓</span> Apply Correction</button>
+  <button id="lockCenterline" aria-pressed="false">Lock Centerline</button>
   <button id="cancelCorrection"><span aria-hidden="true">×</span> Cancel</button>
  </div>
  <label><input id="showNeighbors" type="checkbox"> Show surrounding detections</label>
+ <details id="cleanup-settings">
+  <summary>Small branch settings</summary>
+  <label for="cleanupSensitivity">Maximum branch length as a percentage of local fiber width</label>
+  <input id="cleanupSensitivity" type="range" min="20" max="100" value="60" step="5">
+  <output id="cleanupRatioLabel" for="cleanupSensitivity">60%</output>
+ </details>
  <p id="correction-instruction"></p>
  <p id="correction-geometry" aria-live="polite" hidden></p>
  <strong>How to correct a fiber:</strong>
  <ol>
-  <li>Use Remove Section to select unwanted branches.</li>
+  <li>Use Clean Small Branches to preview small spurs, or Remove Section to mark unwanted branches yourself.</li>
   <li>If a section cannot be removed independently, use Snip Fiber to separate it.</li>
   <li>Use Keep Section to protect portions you want to retain, if necessary.</li>
   <li>Click Apply Correction when finished.</li>
@@ -91,7 +99,7 @@
  <span data-review-color="automatic_rejected">Automatically rejected</span>
  <span data-review-color="manual_rejected">Manually rejected</span>
  <span class="selection-key">Selected outline</span>
- <span>Dark line and rings: centerline and endpoints</span><span>Gold: diameter sample positions</span>
+ <span>Dark line and rings: centerline and endpoints</span><span>Cyan: saved corrected centerline</span><span>Gold: diameter sample positions</span>
 </div>
 <details id="diagnostic-panel" hidden><summary>Click diagnostics (local, last 40 records)</summary><pre id="click-log"></pre></details>
 <script src="editor.js"></script>

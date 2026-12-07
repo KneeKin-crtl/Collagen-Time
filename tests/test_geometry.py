@@ -2,6 +2,7 @@ import math
 import numpy as np
 import pytest
 from skimage.draw import line, disk
+from collagen.branches import remove_sections
 from collagen.geometry import measure, skeleton_graph
 
 
@@ -21,6 +22,26 @@ def test_corner_has_no_diagonal_shortcut():
     mask[2, 2] = True
     graph = skeleton_graph(mask)
     assert sum(sum(v.values()) for v in graph.values()) / 2 == 2
+
+
+def test_edited_graph_does_not_reconnect_neighboring_pixels():
+    mask = np.ones((8, 8), bool)
+    trace = np.array([[2, 1], [2, 2], [3, 2], [3, 3]])
+    corrected, paths, _ = remove_sections(mask, [trace], [[0, 1, 2]], preserve_mask={0})
+    result = measure(corrected, 1, centerline_paths=paths)
+    assert result['skeleton'].sum() == 3 and not result['isolated']
+    assert np.isnan(result['length_um'])
+    # Inferring connectivity from the retained pixels adds a new diagonal.
+    assert skeleton_graph(result['skeleton'])[(2, 1)] == {(3, 2): math.sqrt(2)}
+    np.testing.assert_array_equal(corrected, mask)
+
+
+@pytest.mark.parametrize('path', [[[2, 2], [2, 4]], [[2, 2], [2, 3]]])
+def test_explicit_centerline_requires_adjacent_foreground_pixels(path):
+    mask = np.zeros((5, 5), bool)
+    mask[2, 2] = True
+    with pytest.raises(ValueError):
+        measure(mask, 1, centerline_paths=[path])
 
 
 def test_straight_width_and_length():
