@@ -64,21 +64,23 @@ def _median(values, keep):
     return np.ma.median(np.ma.array(values, mask=~keep), axis=1).filled(np.nan)
 
 
-def _trace_stations(centerline, width):
+def _trace_stations(centerline, width, *, ordered=False):
     points = np.asarray(centerline)
     if len(points) < 3:
         return None
-    offset = points.min(axis=0)
-    local = points - offset
-    skeleton = np.zeros(local.max(axis=0) + 1, bool)
-    skeleton[tuple(local.T)] = True
-    graph = skeleton_graph(skeleton)
-    ends = [point for point, edges in graph.items() if len(edges) == 1]
-    if len(ends) != 2 or any(len(edges) > 2 for edges in graph.values()):
-        return None
-    path = np.asarray(ordered_path(graph, min(ends))) + offset
-    if len(path) != len(graph):
-        return None
+    path = points
+    if not ordered:
+        offset = points.min(axis=0)
+        local = points - offset
+        skeleton = np.zeros(local.max(axis=0) + 1, bool)
+        skeleton[tuple(local.T)] = True
+        graph = skeleton_graph(skeleton)
+        ends = [point for point, edges in graph.items() if len(edges) == 1]
+        if len(ends) != 2 or any(len(edges) > 2 for edges in graph.values()):
+            return None
+        path = np.asarray(ordered_path(graph, min(ends))) + offset
+        if len(path) != len(graph):
+            return None
 
     distance = np.r_[0., np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
     length = distance[-1]
@@ -146,11 +148,11 @@ class _Profile:
     unsupported_span: bool
 
 
-def _profile(image, labels, source, outline, fiber_id, centerline, row, sign):
+def _profile(image, labels, source, outline, fiber_id, centerline, row, sign, *, ordered=False):
     width = row['mean_diameter_um'] / row['calibration_um_per_px']
     if not np.isfinite(width) or width <= 0:
         width = max(2., row['area_px'] / max(1, len(centerline)))
-    trace = _trace_stations(centerline, width)
+    trace = _trace_stations(centerline, width, ordered=ordered)
     if trace is None:
         return None
     centers, tangent = trace
@@ -237,7 +239,7 @@ def _pair_evidence(image, sign, profile, anchor, tree, sensitivity):
 
 
 def verify_candidates(original, labels, table, centerlines, settings, *, bright=False,
-                      overlaps=None, base_labels=None, outlines=None):
+                      overlaps=None, base_labels=None, outlines=None, corrected_paths=None):
     """Map candidate IDs to exportable evidence on original image coordinates.
 
     Existing labels are disjoint. Explicit overlapping outlines can also pass
@@ -255,11 +257,15 @@ def verify_candidates(original, labels, table, centerlines, settings, *, bright=
     overlaps = overlaps or {}
     source = labels if base_labels is None else base_labels
     outlines = outlines or {}
+    corrected_paths = corrected_paths or {}
     for row in table.to_dict('records'):
         fiber_id = int(row['fiber_id'])
         results[fiber_id] = result = defaults.copy()
-        centerline = centerlines.get(fiber_id)
-        profile = (_profile(image, labels, source, outlines.get(fiber_id), fiber_id, centerline, row, sign)
+        paths = corrected_paths.get(fiber_id)
+        centerline = ((paths[0] if len(paths) == 1 and np.isfinite(row['length_um']) else None)
+                      if paths is not None else centerlines.get(fiber_id))
+        profile = (_profile(image, labels, source, outlines.get(fiber_id), fiber_id, centerline, row, sign,
+                            ordered=paths is not None)
                    if centerline is not None else None)
         if profile is None:
             result.update(verification_confidence=0., verification_reason='No usable centerline for original image verification')

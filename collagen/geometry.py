@@ -20,6 +20,25 @@ def skeleton_graph(skeleton):
     return graph
 
 
+def path_graph(paths):
+    """Use only recorded links between successive pixel centers."""
+    graph = {}
+    for path in paths:
+        points = np.asarray(path)
+        if points.ndim != 2 or points.shape[1] != 2 or not np.issubdtype(points.dtype, np.integer):
+            raise ValueError('Centerline paths must contain pairs of integer pixel coordinates.')
+        previous = None
+        for point in map(tuple, points.tolist()):
+            links = graph.setdefault(point, {})
+            if previous is not None:
+                dy, dx = abs(point[0] - previous[0]), abs(point[1] - previous[1])
+                if max(dy, dx) != 1:
+                    raise ValueError('Centerline links must join adjacent pixels.')
+                links[previous] = graph[previous][point] = math.hypot(dy, dx)
+            previous = point
+    return graph
+
+
 def ordered_path(graph, first):
     """Walk a simple open centerline graph from an endpoint."""
     path = [first]
@@ -43,13 +62,22 @@ def directional_coherence(graph, first):
     return float(np.mean(np.sum(chords[4:] * chords[:-4], axis=1)))
 
 
-def measure(mask, calibration, exclusion_px=2.0):
+def measure(mask, calibration, exclusion_px=2.0, *, centerline_paths=None):
     if not np.isfinite(calibration) or calibration <= 0:
         raise ValueError("Calibration must be finite and positive.")
     if not np.isfinite(exclusion_px) or exclusion_px < 0:
         raise ValueError("Exclusion distance must be finite and nonnegative.")
-    skeleton = skeletonize(mask)
-    graph = skeleton_graph(skeleton)
+    if centerline_paths is None:
+        skeleton = skeletonize(mask)
+        graph = skeleton_graph(skeleton)
+    else:
+        graph = path_graph(centerline_paths)
+        skeleton = np.zeros_like(mask, dtype=bool)
+        pixels = np.asarray(list(graph), dtype=int).reshape(-1, 2)
+        if (np.any(pixels < 0) or np.any(pixels >= mask.shape)
+                or not np.all(mask[tuple(pixels.T)])):
+            raise ValueError('Centerline points must lie inside the retained fiber mask.')
+        skeleton[tuple(pixels.T)] = True
     endpoints = sorted(p for p, edges in graph.items() if len(edges) == 1)
     junctions = [p for p, edges in graph.items() if len(edges) > 2]
     # Require a single connected open path before reporting a fiber length.

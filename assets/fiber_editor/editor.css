@@ -66,6 +66,8 @@ canvas { display: block; cursor: crosshair; touch-action: pan-x pan-y; }
 #review-tools[hidden], #branch-tools[hidden] { display: none; }
 #branch-tools { padding: 10px 12px; margin-bottom: 6px; border: 1px solid var(--lab-border); border-radius: 8px; }
 #branch-tools label { display: inline-block; margin-top: 8px; }
+#cleanup-settings { margin-top: 8px; }
+#cleanup-settings input { vertical-align: middle; }
 #correction-instruction, #correction-geometry { margin: 6px 0; }
 #correction-instruction { font-weight: 650; }
 #branch-tools ol { margin: 4px 0 0; padding-left: 21px; }

@@ -77,6 +77,8 @@ def editor_assets(result):
                 hidden_mask_pixels=hidden,
                 centerlines={int(i): yx[:, ::-1].tolist()
                              for i, yx in getattr(result, 'centerlines', {}).items()},
+                corrected_paths={int(i): [path[:, ::-1].tolist() for path in paths]
+                                 for i, paths in getattr(result, 'corrected_paths', {}).items()},
                 diameter_points={int(i): yx[:, ::-1].tolist()
                                  for i, yx in getattr(result, 'diameter_points', {}).items()})
 
@@ -153,6 +155,7 @@ def editor_objects(table):
                             approved=state in ('automatic_accepted', 'manual_accepted'),
                             review_state=state,
                             branch_editable=not row.get('boundary_excluded', False),
+                            centerline_locked=bool(row.get('centerline_locked', False)),
                             length_excluded=short,
                             morphology_excluded=bool(row.get('morphology_excluded', False)),
                             morphology_reason=morphology,

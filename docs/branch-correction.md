@@ -5,40 +5,66 @@ Correction Mode**. Both image panes display the same centerline and respond to
 the same tools at any zoom. **Show surrounding detections** reveals neighboring
 overlays when you need more context.
 
-1. Use **Remove Section** to mark an unwanted branch in red.
+1. Use **Clean Small Branches** to preview likely internal spurs in red, or
+   use **Remove Section** to mark unwanted branches yourself.
 2. Use **Snip Fiber** to add a white marker anywhere along the centerline and
    make two sections independently selectable. Add more snips as needed.
 3. Use **Keep Section** to mark a section in green. Cyan sections are also
    retained. Click with the opposite tool to change a mark.
-4. Click **Apply Correction** to save the revised mask and recalculate its
+4. Click **Apply Correction** to save the retained centerline and recalculate
    measurements and quality flags.
 5. Click **Cancel** to return to review, then inspect and accept or reject the
    corrected measurement. Cancel discards any unapplied edits.
 
-The previous editor could only select terminal arms in the analysis pane and
-only allowed removal when the contrast check classified the arm as unsupported.
-The current editor applies the researcher's section choices to the exact selected
-mask. It removes pixels closer to the marked centerline than to a retained
-section, preserving shared junction points and the pixels of recorded neighboring
-masks. Corrections can only subtract from the existing mask. Use the outline
-workflow when the detection missed part of the desired fiber.
+Older versions thinned the trimmed mask again when applying a correction and
+when reopening the editor. Small changes to the mask boundary could introduce
+forks or shift the retained centerline. **Apply Correction** now saves the
+retained centerline points and their links. Automatic detection still produces
+the initial centerline. Once edited, the saved links determine the displayed
+trace, endpoints, junctions, weighted length, and original-image verification.
+The diameter estimate uses the distance to the retained mask boundary at the
+saved centerline sample locations.
 
-Each saved revision uses the existing skeleton-based length and approximate
-diameter measurement, original-image verification, and screening rules. Length
-is available once the remaining centerline is connected and unbranched with
-exactly two endpoints. If the geometry is still invalid, the editor explains
-why and you can continue editing. A saved correction requires explicit approval
-and must pass the existing eligibility checks to enter the accepted dataset.
+Small branches within the continuing fiber body can be removed while preserving
+its mask and width. For an external trim, foreground pixels closer to the
+removed section are cut. Shared junction pixels, original-image support for
+the remaining body near the cut, and neighboring masks protect retained
+material. Original-image evidence can block a cut through a possible physical
+overlap. Leave those overlaps in review, or use an outline to trace a separable
+fiber when its boundaries are visible.
+
+**Clean Small Branches** only proposes terminal spurs where two other
+sections have a clear continuation. It checks the branch's position and length
+relative to local width, the continuing fiber's contrast, and evidence of a
+separate ridge. Use **Small branch settings** to adjust the maximum branch
+length from 20% to 100% of local width. The default is 60%. Proposals stay in
+the draft until you apply them. Low contrast, uncertain geometry, and possible
+overlaps can require manual inspection.
+
+Saved corrections are protected immediately. **Lock Centerline** is optional
+after a correction with measurable geometry. It prevents further editing until
+you choose **Unlock Centerline**, and it keeps the same fiber ID, geometry, and
+review decision. The lock survives navigation, calibration changes, and
+reopening the same analysis. Valid length still requires a connected,
+unbranched centerline with exactly two endpoints and a verified calibration.
+Diameter sampling, border exclusion, minimum length, and original-image
+verification still govern measurement eligibility. Explicitly accept the
+corrected fiber to include it in measurements.
 
 **Undo** and **Redo** move through draft edits first. With a clean draft, they
 can replay the latest saved action for the selected fiber when it is at the top
 of the review history. Use the review toolbar for intervening review decisions.
-**Reset** returns to the original detection and its saved review state. Draft
-edits are temporary and are cleared when a saved revision is restored. The QC
-archive preserves original and revised geometry, removed section coordinates,
-parent IDs and manual labels in `branch_corrections.json`, and mask pixels and
-bounding boxes in `branch_masks.npz` and the JSON. The accepted CSV uses the
-current eligible version of each corrected detection.
+Unlock before using **Reset** to return to the original detection and its saved
+review state. Reset clears the current draft. The QC archive preserves original
+and revised masks in `branch_masks.npz`. The companion `branch_corrections.json`
+records bounds, centerlines and links, manual and cleanup removals,
+centerline-only changes, the lock, geometry, and final review decisions. The
+accepted CSV includes `centerline_source` and `centerline_locked`.
+
+Reopen the same source image with the same detection settings to reuse its
+saved review. Changing calibration or selection thresholds keeps the saved
+centerline. Earlier corrected reviews reopen with the points previously saved
+for measurement, which may still contain spurs generated by the earlier editor.
 
 ## Segmentation and width checks
 
@@ -58,11 +84,13 @@ screening. The default is a starting point for tuning on representative images.
 
 ## Validation
 
-The synthetic regression checks cover multi-section mask edits, disconnected
-corrections, connected crossings, unsupported arms and extensions, width
-variation, and audit export. The browser workflow checks colors and tools in
-both panes at multiple zoom levels, draft and saved history, reset and cancel,
-remeasurement, and acceptance and rejection from the image.
+Synthetic regression tests include a trimmed mask that grows two new forks when
+thinned, a snip whose retained pixels would reconnect if adjacency were inferred,
+and a curved fiber cleaned with its mask unchanged. The browser tests exercise
+both panes, cleanup preview and sensitivity, protected crossings and border
+contact, lock and unlock, repeated calibration, reopening, and review/export.
+Cleanup and corrected measurements still require validation on independently
+annotated microscope images.
 
 A synthetic image with 350 dark bars paired across two-pixel gaps produced 350
 measured candidates on both versions with closing disabled. A closing radius of

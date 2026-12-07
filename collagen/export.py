@@ -63,10 +63,15 @@ def write_branch_audit(archive, result):
             centerline = points[:, ::-1].tolist()
         revisions.append(dict(
             fiber_id=fid, bbox_yxyx=bbox, mask_key=mask_name, centerline_xy=centerline,
+            centerline_paths_xy=measurement.get('_centerline_paths_xy'),
+            centerline_locked=bool(obj['centerline_locked']),
             original_fiber_id=measurement.get('correction_root_id', fid),
             parent_fiber_id=measurement.get('correction_parent_id'),
             removed_branch_xy=measurement.get('removed_branch_xy'),
             removed_sections_xy=measurement.get('removed_sections_xy'),
+            centerline_only_removed_sections_xy=measurement.get('centerline_only_removed_sections_xy'),
+            cleaned_sections_xy=measurement.get('cleaned_sections_xy'),
+            cleanup_max_branch_width_ratio=measurement.get('cleanup_max_branch_width_ratio'),
             restoration=measurement.get('_restore_detection', False),
             active_in_history=bool(obj['active']), current=fid in rows.index,
             final_manual_classification=obj['manual_classification'],
