@@ -62,3 +62,6 @@ canvas { display: block; cursor: crosshair; touch-action: pan-x pan-y; }
 
 #measurement { color: var(--lab-heading); font-weight: 650; padding: 4px 0; }
 #verification { color: var(--lab-heading); padding: 3px 0; line-height: 1.5; }
+
+#branch-tools[hidden], #branch-evidence[hidden] { display: none; }
+#branch-tools { margin-bottom: 6px; }

@@ -143,6 +143,7 @@ class _Profile:
     neighbors: set
     can_anchor: bool
     shape_quality: float
+    unsupported_span: bool
 
 
 def _profile(image, labels, source, outline, fiber_id, centerline, row, sign):
@@ -177,9 +178,15 @@ def _profile(image, labels, source, outline, fiber_id, centerline, row, sign):
                   and 'superseded_by_manual_outline' not in row.get('qc_flags', ''))
     contrast = np.median(bilateral[np.isfinite(bilateral)]) if np.isfinite(bilateral).any() else 0.
     strength = np.median(strongest[np.isfinite(strongest)]) if np.isfinite(strongest).any() else 0.
+    # Require the local signal to fall below noise on both sides. An
+    # occluded flank alone cannot establish a gap or unsupported extension.
+    missing_signal = np.isfinite(bilateral) & ~one_sided
+    stations = np.linalg.norm(np.diff(centers, axis=0), axis=1)
+    steps = max(2, int(np.ceil(width / max(.001, np.median(stations)))) + 1) if len(stations) else 2
+    gap = supported.any() and '1' * steps in ''.join('1' if item else '0' for item in missing_signal)
     return _Profile(centers, tangent, core, width, float(max(0., contrast)), float(np.mean(supported)),
                     float(np.mean(one_sided)), float(max(0., strength)), float(np.mean(strongest < -.003)),
-                    sides, float(np.mean(missing)), ids_left | ids_right, can_anchor, shape_quality)
+                    sides, float(np.mean(missing)), ids_left | ids_right, can_anchor, shape_quality, bool(gap))
 
 
 def _assessment(profile, settings):
@@ -193,6 +200,8 @@ def _assessment(profile, settings):
         reasons.append('Insufficient local contrast')
     if profile.evidence < settings.minimum_centerline_evidence:
         reasons.append('Insufficient original image evidence')
+    if profile.unsupported_span:
+        reasons.append('Unsupported span along centerline')
     if (not reasons and confidence >= settings.minimum_confidence
             and profile.evidence > 0):
         return confidence, 'high', ''

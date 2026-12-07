@@ -8,6 +8,7 @@ from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 from .pipeline import ensure_annotation
 from .morphology import FIELDS
 from .quality import counted_candidates
+from .feedback import dumps, unpack_mask
 from .verification import FIELDS as VERIFICATION_FIELDS
 from .exclusions import (BOUNDARY_REASON, LENGTH_REASON, MINIMUM_FIBER_LENGTH_NM,
                          automatic_exclusion_rows, boundary_rows)
@@ -45,6 +46,33 @@ def verification_log(result):
                                          'manual_classification', 'selection_override', 'review_status'])
 
 
+def write_branch_audit(archive, result):
+    rows = result.table.set_index('fiber_id')
+    masks, revisions = {}, []
+    for obj in result.branch_history:
+        fid, bbox = obj['fiber_id'], obj['bbox']
+        mask_name = f'mask_{fid}'
+        masks[mask_name] = unpack_mask(obj['mask'], bbox)
+        measurement = obj['measurement']
+        centerline = measurement.get('_centerline_xy', np.asarray(
+            result.centerlines.get(fid, np.empty((0, 2), int)))[:, ::-1].tolist())
+        revisions.append(dict(
+            fiber_id=fid, bbox_yxyx=bbox, mask_key=mask_name, centerline_xy=centerline,
+            original_fiber_id=measurement.get('correction_root_id', fid),
+            parent_fiber_id=measurement.get('correction_parent_id'),
+            removed_branch_xy=measurement.get('removed_branch_xy'),
+            restoration=measurement.get('_restore_detection', False),
+            active_in_history=bool(obj['active']), current=fid in rows.index,
+            final_manual_classification=obj['manual_classification'],
+            current_effective_classification=rows.loc[fid, 'effective_classification'] if fid in rows.index else None,
+            geometry=measurement,
+        ))
+    archive.writestr('branch_corrections.json', dumps(revisions))
+    buffer = BytesIO()
+    np.savez_compressed(buffer, **masks)
+    archive.writestr('branch_masks.npz', buffer.getvalue())
+
+
 def result_archive(result):
     output = BytesIO()
     ensure_annotation(result)
@@ -80,4 +108,6 @@ def result_archive(result):
                 masks.update({f'bbox_yxyx_{fiber_id}': np.asarray(bbox) for fiber_id,bbox,mask in result.manual_masks})
                 np.savez_compressed(buffer, **masks)
                 archive.writestr('manual_masks.npz', buffer.getvalue())
+        if result.branch_history:
+            write_branch_audit(archive, result)
     return output.getvalue()

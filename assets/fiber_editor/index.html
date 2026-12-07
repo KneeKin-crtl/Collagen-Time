@@ -11,6 +11,7 @@
  <div class="tool-group" role="group" aria-label="Review controls">
  <span class="group-title">Review &amp; outline</span><div class="button-row">
  <button id="toggle" aria-pressed="true">Review fibers</button>
+ <button id="branchMode">Fiber Correction Mode</button>
  <button id="outline" aria-pressed="false">Outline missed / merged fiber</button>
  <button id="reference" aria-pressed="false" disabled>Independent reference outline</button>
  <button id="save" disabled>Save outline</button>
@@ -41,6 +42,13 @@
  <label><input id="diagnostics" type="checkbox"> Click diagnostics</label>
 </div>
 <div id="mode-label" role="status">Review mode · left-click approves / right-click rejects</div>
+<div id="branch-tools" class="button-row" hidden>
+ <button id="removeBranch">Confirm branch removal</button>
+ <button id="cancelBranch">Cancel branch selection</button>
+ <button id="restoreDetection">Restore original detection</button>
+ <button id="exitBranch">Exit correction mode</button>
+</div>
+<div id="branch-evidence" aria-live="polite" hidden></div>
 <div id="selected" aria-live="polite">Select a colored object to inspect its category.</div>
 <label id="overlap-picker" hidden>Fibers at this pixel <select id="overlap-id"></select></label>
 <div id="measurement" aria-live="polite" hidden></div>
