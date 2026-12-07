@@ -61,14 +61,12 @@ evidence stays available for manual verification. Low confidence locks the
 candidate out of measurement eligibility while the verification gate applies.
 [Original image verification settings and audit](original-image-verification.md)
 
-Guided review queues eligible and original-image verification candidates. Free-form
-inspection still supports crossing review, outline repair, and human overrides
-of research-range or classifier suggestions. It does
-not bypass configured minimum-size/reliability gates, excluded regions or missing
-geometry. Such a label is saved as `manual_classification=accepted`, but the object
-is green as a review approval, but excluded from measurements with its reason. Adjust the threshold or accurately outline
-a separated fiber if appropriate. Manual rejection is always retained distinctly
-from an automatic exclusion. Filtering does not create training examples.
+Guided review queues eligible and ambiguous candidates. Manual review supports
+crossing review, outline repair, and human overrides of research-range or
+classifier suggestions. The recorded human label drives the review color.
+Measurement inclusion still requires usable geometry and the configured width,
+length, region, and original-image checks. The viewer explains exclusions for
+manually accepted fibers.
 
 Set **Boundary exclusion margin (pixels)** to 0 to exclude any full-resolution
 mask with a pixel on one of the four image edges. Raising the margin excludes
@@ -77,7 +75,7 @@ threshold mask preserves edge contact before morphological opening or closing.
 An excluded mask is never skeletonized or measured, and it cannot be accepted,
 rejected, or retraced as a partial operational measurement.
 
-The viewer shows these objects in solid red and identifies them as
+The viewer shows these objects in light red and identifies them as
 **Excluded: Image Boundary Contact** on hover or click. Their count appears in
 the analysis summary. The separate `boundary_exclusions.csv` reports the fiber ID,
 closest edge distance, qualifying edges, and configured margin. The per-fiber
@@ -92,6 +90,8 @@ crossing policy. The “exclude” option removes them from the review-only view
 
 - Left-click accepts and right-click rejects the exact detected object. Select
   **Left click toggles** for the earlier behavior; background never snaps to a neighbor.
+- Shift-click inspects a mask without classifying it. Choose an ID in
+  **Fibers at this pixel** when recorded masks overlap.
 - A/R accept/reject the selected object. N/Right Arrow advances through unreviewed
   objects in the current view; P/Left Arrow goes back. Click the image to give it
   keyboard focus, or disable shortcuts with the checkbox.
@@ -100,8 +100,9 @@ crossing policy. The “exclude” option removes them from the review-only view
 - **Hide automatic exclusions** and **Only requiring manual review** change only
   visibility. QC exports retain the detections and separate boundary, length,
   morphology and original-image verification logs.
-- Progress reports reviewed/total detections, detections shown and selected measurable
-  fibers. Only eligible measured fibers have numeric callouts matching exported `fiber_id` values.
+- Progress reports reviewed, accepted, rejected, pending and selected measurable
+  fibers. The viewer shows the measured length distribution and the mean length
+  and diameter. Eligible measured fibers have numeric callouts matching exported `fiber_id` values.
   Green review approval is exported separately as `review_approved` and does not
   fill missing measurements or change eligibility.
 
@@ -131,7 +132,8 @@ Existing per-fiber fields are retained. Additional fields include:
 category determines website measurement inclusion. An override retains its original
 automatic exclusion reason. No numerical “confidence” is invented from a width screen.
 
-The QC ZIP includes applied selection settings, full CSV, original image, unchanged
+The QC ZIP includes applied selection settings, the per-fiber audit,
+`accepted_measurements.csv`, the original image, unchanged
 segmentation/baseline labels, reviewed labels, annotated TIFFs, ID mapping and manual
 masks. Saved correction history also records the active filter/calibration context.
 Old SQLite reviews migrate additively; existing masks, models and events are retained.

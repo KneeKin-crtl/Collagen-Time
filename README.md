@@ -62,23 +62,19 @@ tools, displays the original project graphic, and shows existing saved summary
 counts above the workspace. Raw summary data and detailed QC remain expandable.
 The presentation does not change scientific processing or saved review decisions.
 
-The analysis view is an interactive, full-resolution overlay on the original:
-**green** is a #00FF00 tint over approved masks and **red** marks rejected or
-unapproved masks. Explicit saved human approval controls the highlight even when
-geometry or selection filters exclude the object from numerical measurements.
-The **Measured fibers** count and black ID callouts still require eligible
-measurements; green alone is not a measurement-validity claim. The CSV separates
-`review_approved` from `included_in_measurement_statistics`.
-Left-click to accept, right-click to reject; choose **Left click toggles** for the
-earlier behavior. A/R accept/reject the selected object; N advances through
-unreviewed objects. Undo/Redo and Ctrl+Z/Ctrl+Y preserve history. Enable/disable
-keyboard shortcuts in the editor. Background clicks never select nearby objects.
-**Guided review** is on by default: the active unreviewed mask is dark blue
-(`#00008B`) with a contrast halo, and Accept/Reject advances to the next visible
-unreviewed ID. The Object ID dropdown and toolbar share this target. The steady
-blue highlight is temporary, follows zoom/scroll, and is never exported. It clears
-when the queue is complete or Outline mode is entered. Turn Guided review off for
-the earlier free-form inspection workflow. See [active fiber review](docs/active-fiber-review.md).
+Left-click the analysis image to accept the mask at that pixel. Right-click
+to reject it. Shift-click or click the original pane for inspection. At a pixel
+shared by recorded masks, choose the fiber ID before applying a decision.
+The selected mask has a blue outline. Light green and light red show
+automatic decisions, dark green and dark red show manual decisions, and yellow
+marks fibers requiring review. The viewer gives the fiber ID when a correction
+is saved. [Review controls](docs/active-fiber-review.md)
+
+With **Guided review**, toolbar and A/R keyboard decisions advance to the next
+unreviewed fiber. Direct image decisions keep the clicked fiber selected.
+**N** advances, and Ctrl+Z/Ctrl+Y undo and redo saved corrections. The **Measured
+fibers** count and black ID callouts use measurement eligibility. The audit
+records human labels independently. [Review states and exports](docs/approval-highlights.md)
 The selected ID and decision appear above the images, and the Accept/Reject
 buttons name their target ID. The analysis pane shows the selected mask and
 trace, and the original pane marks the same source coordinates. **Show segmentation
@@ -147,8 +143,9 @@ records each displayed ID, its source image, anchor and placement. Original imag
 instance masks, measurements and CSV fields are unchanged by labeling.
 Endpoints are JSON lists of `[x, y]` pixel coordinates. Missing measurements are
 empty CSV fields. The full CSV preserves original decisions, QC flags, manual/model
-provenance and measurement eligibility. A separate accepted-measurements CSV contains
-only measurable accepted fibers. The QC archive includes separate logs for boundary,
+provenance and measurement eligibility. **Download measurable accepted fibers CSV**
+and `accepted_measurements.csv` in the QC archive contain only measurable accepted
+fibers. The QC archive includes separate logs for boundary,
 length, morphology and original-image verification. A green counting decision does not
 establish biological correctness or measurement accuracy.
 

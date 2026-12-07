@@ -1,11 +1,12 @@
 import json
 import numpy as np
-from .exclusions import automatic_exclusion_rows
+import pandas as pd
+from .exclusions import automatic_exclusion_rows, locked_exclusion_rows
 
 
 def approval_block_details(row):
     """Explain an existing approval gate; never change selection or geometry."""
-    if row.get('automatic_category') not in ('too_small', 'ambiguous'):
+    if row.get('manual_accept_eligible', row.get('automatic_category') not in ('too_small', 'ambiguous')):
         return dict(message='', can_outline=False)
     reasons=set(filter(None,str(row.get('automatic_exclusion_reason','')).split(';')))
     flags=set(filter(None,str(row.get('qc_flags','')).split(';')))
@@ -35,7 +36,8 @@ def approval_block_details(row):
     if 'superseded_by_manual_outline' in reasons:
         parts.append('A newer manual outline owns this region.')
     if not parts:
-        parts.append('Measurement screening blocks inclusion: '+(', '.join(sorted(reasons)) or 'review required')+'.')
+        readable = ', '.join(reason.replace('_', ' ') for reason in sorted(reasons))
+        parts.append('Measurement screening blocks inclusion. ' + (readable or 'Review required') + '.')
     can_outline=geometry_problem and not reasons.intersection(
         {'excluded_region','border_truncated','superseded_by_manual_outline'})
     if can_outline:
@@ -47,30 +49,37 @@ def approval_block_details(row):
 
 def counted_candidates(table):
     """The counting decision shared by summary statistics and visualization."""
-    counted = table['review_status'].eq('accepted')
-    if 'border_touch' in table:
-        counted &= ~automatic_exclusion_rows(table)
-    return counted
+    included = table.get('included_in_measurement_statistics', table.review_status.eq('accepted'))
+    return included.fillna(False).astype(bool) & ~automatic_exclusion_rows(table)
+
+
+def reviewable_candidates(table):
+    available = ~locked_exclusion_rows(table)
+    if 'visible_in_overlay' in table:
+        available &= table.visible_in_overlay.fillna(False).astype(bool)
+    return available
+
+
+def review_states(table):
+    """Resolve the display decision from saved labels and current mask ownership."""
+    available = reviewable_candidates(table)
+    owns_mask = available.copy()
+    if 'qc_flags' in table:
+        owns_mask &= ~table.qc_flags.fillna('').str.contains(r'(?:^|;)superseded_by_manual_outline(?:;|$)')
+    manual = table.get('manual_classification', pd.Series(None, index=table.index, dtype=object))
+    included = counted_candidates(table)
+    requires_review = table.get('requires_manual_review', table.review_status.ne('accepted'))
+    state = pd.Series('automatic_rejected', index=table.index, dtype=str)
+    state.loc[owns_mask & manual.isna() & included] = 'automatic_accepted'
+    state.loc[owns_mask & manual.isna() & ~included & requires_review & ~automatic_exclusion_rows(table)] = 'needs_review'
+    state.loc[available & manual.eq('rejected')] = 'manual_rejected'
+    state.loc[owns_mask & manual.eq('accepted')] = 'manual_accepted'
+    return state
 
 
 def review_approved_candidates(table):
-    """Saved review approval for mask color, independent of measurement gates.
-
-    Explicit human labels win over the automatic decision. Superseded/hidden
-    masks stay out of the current review layer while retaining their history.
-    Never use this flag to select numerical measurement aggregates.
-    """
-    approved=counted_candidates(table).copy()
-    if 'manual_classification' in table:
-        manual=table.manual_classification
-        approved=manual.eq('accepted').fillna(False) | (manual.isna() & approved)
-    if 'qc_flags' in table:
-        approved &= ~table.qc_flags.fillna('').astype(str).str.contains(r'(?:^|;)superseded_by_manual_outline(?:;|$)',regex=True)
-    if 'visible_in_overlay' in table:
-        approved &= table.visible_in_overlay.fillna(False).astype(bool)
-    if 'border_touch' in table:
-        approved &= ~automatic_exclusion_rows(table)
-    return approved.astype(bool)
+    """Saved review approval for mask color."""
+    return review_states(table).isin(('automatic_accepted', 'manual_accepted'))
 
 
 def classify(measurement, border, area, min_area):

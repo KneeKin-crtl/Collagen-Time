@@ -5,6 +5,7 @@ from skimage.color import label2rgb
 from collagen.preprocessing import normalize
 from collagen.loading import load_image
 from collagen.pipeline import analyze_pixels, calibrate_analysis, ensure_annotation
+from collagen.quality import counted_candidates
 from collagen.segmentation import ThresholdSegmenter
 from collagen.exclusions import (MINIMUM_FIBER_LENGTH_NM, automatic_exclusion_rows,
                                  suggest_scale_bar_region, validate_regions)
@@ -228,7 +229,10 @@ if request is not None and image is not None and request['image_key'] == image_k
             st.subheader('Measurements & results')
             per_fiber = result.table.loc[~automatic_exclusion_rows(result.table)]
             measurement_table(per_fiber)
-            st.download_button('Download per-fiber CSV', csv_bytes(per_fiber), 'fibers.csv', 'text/csv')
+            st.download_button('Download measurable accepted fibers CSV',
+                               csv_bytes(result.table.loc[counted_candidates(result.table)]),
+                               'accepted_measurements.csv', 'text/csv')
+            st.download_button('Download per-fiber review audit CSV', csv_bytes(per_fiber), 'fibers.csv', 'text/csv')
             boundary_log = boundary_exclusion_log(result)
             if not boundary_log.empty:
                 with st.expander(f'Image boundary exclusions ({len(boundary_log)})'):
@@ -255,10 +259,6 @@ if request is not None and image is not None and request['image_key'] == image_k
                     st.dataframe(audit, hide_index=True)
                     st.download_button('Download original image verification log', csv_bytes(audit),
                                        'original_image_verification.csv', 'text/csv')
-            if 'included_in_measurement_statistics' in result.table:
-                st.download_button('Download measurable accepted fibers CSV',
-                                   csv_bytes(result.table[result.table.included_in_measurement_statistics.astype(bool)]),
-                                   'accepted_measurements.csv', 'text/csv')
             if st.button('Prepare QC archive'):
                 with st.spinner('Preparing QC archive…'):
                     st.session_state['archive'] = result_archive(result)

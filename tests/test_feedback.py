@@ -2,6 +2,7 @@ from io import BytesIO
 import json
 import sqlite3
 import zipfile
+import zlib
 
 import numpy as np
 import pandas as pd
@@ -71,16 +72,42 @@ def test_editor_confirmation_tracks_saved_decisions_without_changing_geometry(tm
         assert metadata[1]==initial[1], 'An unrelated object must not change.'
         versions.append(metadata[0]['saved_event'])
         pd.testing.assert_frame_equal(r.result.table[before.columns],before)
-    assert versions==sorted(set(versions)), 'Each saved event must invalidate its displayed object, even for the same decision.'
+    assert versions[0] < versions[1] == versions[2], 'Repeated approval must reuse the saved state.'
+    assert len(r.store.history(r.analysis_key)) == 2
+    assert r.result.summary['manual_reviewed_count'] == 1
     reopened=session(tmp_path,render=False)
     assert editor_objects(reopened.result.table)==metadata
     r.store.undo(r.analysis_key);r.refresh()
     undone=editor_objects(r.result.table)[0]
-    assert undone['accepted'] and undone['saved_event']>versions[-1]
+    assert not undone['accepted'] and undone['saved_event']>versions[-1]
     r.store.redo(r.analysis_key);r.refresh()
     redone=editor_objects(r.result.table)[0]
     assert redone['accepted'] and redone['saved_event']>undone['saved_event']
     pd.testing.assert_frame_equal(r.result.table[before.columns],before)
+
+
+def test_reprocessing_recycled_id_does_not_reuse_a_different_mask(tmp_path):
+    image = np.zeros((90, 140), np.uint8)
+    image[15:24, 15:120] = 200
+    image[55:64, 15:120] = 200
+    settings = VerificationSettings(polarity='bright')
+    top = np.indices(image.shape)[0] < 40
+    first = analyze(image, .5, segmenter=lambda pixels: (pixels > 0) & top, verification=settings)
+    second = analyze(image, .5, segmenter=lambda pixels: (pixels > 0) & ~top, verification=settings)
+    store = FeedbackStore(tmp_path)
+    original = ReviewSession(first, store, 'same-image.png')
+    original.correct(1, 'rejected', 'training')
+    # The signature compares the mask pixels across compression encodings.
+    with store.connect() as conn:
+        mask = conn.execute('SELECT mask FROM objects WHERE analysis_key=?', (original.analysis_key,)).fetchone()[0]
+        conn.execute('UPDATE objects SET mask=? WHERE analysis_key=?',
+                     (zlib.compress(zlib.decompress(mask), level=0), original.analysis_key))
+    reprocessed = ReviewSession(second, store, 'same-image.png')
+    assert original.analysis_key != reprocessed.analysis_key
+    assert reprocessed.result.table.fiber_id.tolist() == [1]
+    assert reprocessed.result.table.manual_classification.isna().all()
+    assert ReviewSession(first, store, 'same-image.png').result.table.manual_classification.item() == 'rejected'
+    assert ReviewSession(second, store, 'same-image.png').analysis_key == reprocessed.analysis_key
 
 
 def test_persistence_undo_calibration_and_filename_identity(tmp_path):

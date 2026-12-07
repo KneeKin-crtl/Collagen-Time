@@ -7,8 +7,7 @@ const originalCanvas=$('original-image'),originalCtx=originalCanvas.getContext('
 const locator=$('original-locator'),locatorCtx=locator.getContext('2d');
 const originalViewport=$('original-viewport'),preview=$('outline-preview'),previewCtx=preview.getContext('2d');
 const zoom=$('zoom');
-const APPROVED_RGB=[0,255,0],REJECTED_RGB=[255,0,0],OVERLAY_OPACITY=.6;
-const ACTIVE_REVIEW_RGB=[45,125,255], AMBIGUOUS_RGB=[255,223,0];
+const SELECTION_BLUE='#2482ff';
 let args=null,state=null,assets=null,committedKey=null,objects=new Map(),origin='*',generation=0,ready=false,fit=1,down=null,lastHeight=0;
 let activeMask=null;
 // Streamlit may replace an iframe during reruns. Keep the queue and decoded
@@ -20,6 +19,11 @@ function pending(){return state ? (state.inflight?[state.inflight]:[]).concat(st
 function barrier(){return pending().some(e=>!['accept','reject'].includes(e.action));}
 function editable(){return ready && args && args.review_enabled!==false && !barrier();}
 function status(text){$('status').textContent=text;height();}
+function saveStatus(){
+  const event=pending().at(-1);
+  return event?.action==='accept' || event?.action==='reject'?
+    `Fiber ${event.fiber_id} manually ${event.action==='accept'?'accepted':'rejected'} · Saving…`:'Saving review changes…';
+}
 function diagnostic(stage,details){
   if(!state?.diagnostics)return;
   state.trace=(state.trace||[]).concat(Object.assign({stage},details)).slice(-40);
@@ -51,17 +55,25 @@ function controls(){
   $('reference').setAttribute('aria-pressed',String(state?.mode==='reference'));
   $('mode-label').textContent=state?.mode==='reference'?'Independent reference mode · draw a human boundary; predictions stay unchanged':
     state?.mode==='outline'?'Outline mode · left-click adds boundary points':
-    state?.guided?'Review mode · click a different fiber to inspect it before deciding':
-    state?.clickMode==='toggle'?'Review mode · left-click toggles approval / right-click rejects':'Review mode · left-click approves / right-click rejects';
+    state?.clickMode==='toggle'?'Review mode · Left-click toggles approval · right-click rejects · Shift-click inspects':
+    'Review mode · Left-click accepts · right-click rejects · Shift-click inspects';
   $('diagnostic-panel').hidden=!state?.diagnostics;
+  const overlapIds=(state?.overlapIds||[]).filter(id=>visible(objects.get(id)));
+  const picker=$('overlap-id'),key=overlapIds.join(',');
+  if(picker.dataset.ids!==key){
+    picker.replaceChildren(new Option('Choose a fiber',''),...overlapIds.map(id=>new Option(`Fiber ${id}`,String(id))));
+    picker.dataset.ids=key;
+  }
+  $('overlap-picker').hidden=overlapIds.length<2;
+  picker.disabled=!ready || barrier();
+  picker.value=String(state?.inspected??state?.selected??'');
 }
 function visible(obj){return obj && (!obj.length_excluded || state.showShort) &&
   (!args.hide_auto_exclusions || (!obj.locked_exclusion && !obj.morphology_excluded)) && (state.viewMode==='all' ||
-  (state.viewMode==='hide_auto' ? !obj.morphology_excluded && !obj.locked_exclusion &&
-    (obj.accepted || obj.verification_reviewable || obj.manual!==null) : obj.needs_review && !obj.morphology_excluded));}
-function selectable(obj){return visible(obj) && !obj.locked_exclusion && (!state.guided || obj.guided_eligible);}
+  (state.viewMode==='hide_auto' ? obj.review_state!=='automatic_rejected' : obj.needs_review));}
+function selectable(obj){return visible(obj) && !obj.locked_exclusion;}
 function nextReviewId(after=null,direction=1,exclude=null){
-  const ids=Array.from(objects.values()).filter(o=>selectable(o) && o.manual===null && o.fiber_id!==exclude)
+  const ids=Array.from(objects.values()).filter(o=>selectable(o) && o.guided_eligible && o.manual===null && o.fiber_id!==exclude)
     .map(o=>o.fiber_id).sort((a,b)=>a-b);
   if(!ids.length)return null;
   if(after===null)return direction>0?ids[0]:ids[ids.length-1];
@@ -77,6 +89,7 @@ function applySelectionRequest(data){
   if(!request?.token || request.token===state.selectionToken)return false;
   state.selectionToken=request.token;
   state.inspected=null;
+  state.overlapIds=[];
   state.selected=selectable(objects.get(request.fiber_id))?request.fiber_id:null;
   state.reviewInitialized=true;return true;
 }
@@ -90,11 +103,12 @@ function projected(){
     if(obj && ['accept','reject'].includes(event.action)){
       obj.manual=event.action==='accept'?'accepted':'rejected';
       if(event.action==='accept' && obj.can_accept)obj.morphology_excluded=false;
-      obj.approved=event.action==='accept' && !obj.morphology_excluded;
+      obj.approved=event.action==='accept';
       obj.accepted=event.action==='accept' && obj.can_accept;
       obj.category=obj.accepted?'accepted':event.action==='reject'?'rejected':obj.automatic_category;
       obj.reason=obj.accepted?'':event.action==='reject'?'manual_rejection':obj.automatic_reason;
-      obj.needs_review=event.action==='accept' && !obj.can_accept;
+      obj.needs_review=false;
+      obj.review_state=event.action==='accept'?'manual_accepted':'manual_rejected';
     }
   }
   return result;
@@ -110,17 +124,23 @@ function updateMetadata(){
   canvas.dataset.reviewContext=args.context||'';
   canvas.dataset.sourceImage=JSON.stringify(args.source_image||{});
   const rows=Array.from(objects.values());
-  const confirmed=new Map((args.objects||[]).map(o=>[o.fiber_id,o]));
-  const reviewed=(args.review_progress?.reviewed||0)+rows.filter(o=>o.manual!==null && confirmed.get(o.fiber_id)?.manual===null).length;
-  const count=rows.filter(o=>o.accepted && o.measurable).length;
+  const reviewed=rows.filter(o=>o.manual!==null && !o.locked_exclusion).length;
+  const measured=rows.filter(o=>o.accepted);
+  const count=measured.length;
+  const accepted=rows.filter(o=>o.approved).length;
+  const requiresReview=rows.filter(o=>o.needs_review).length;
+  const formatMean=key=>count?Number((measured.reduce((sum,row)=>sum+row[key],0)/count).toPrecision(5))+' µm':'—';
   const saved=pending().length===0;
-  $('review-progress').textContent=`Reviewed ${reviewed} / ${args.review_progress?.total??rows.length} reviewable detections (${rows.filter(visible).length} shown) · Selected measurable fibers: ${count} · ${saved?'All corrections saved':`${pending().length} saving — colors/counts are provisional`}`;
+  $('review-progress').textContent=`Reviewed ${reviewed} / ${args.review_progress?.total??rows.length} · Accepted ${accepted} · Rejected ${rows.length-accepted-requiresReview} · Requires review ${requiresReview} · Selected measurable fibers: ${count} · ${saved?'All corrections saved':`${pending().length} saving (provisional)`}`;
+  $('measurement-summary').textContent=`Mean length ${formatMean('length_um')} · Approx. mean diameter ${formatMean('mean_diameter_um')}`;
+  updateLengthDistribution(measured);
   canvas.dataset.reviewedCount=String(reviewed);
   canvas.dataset.approvedFiberIds=JSON.stringify(rows.filter(o=>o.approved).map(o=>o.fiber_id).sort((a,b)=>a-b));
   const selected=objects.get(state.inspected??state.selected);
   const blocked=selected?.manual==='accepted' && !selected.accepted;
   const decision=selected?.locked_exclusion?'automatically excluded':
-    blocked?'approved (green); NOT counted':selected?.category.replaceAll('_',' ');
+    blocked?'manually accepted · excluded from measurements':selected?.review_state
+      .replace(/^automatic_/,'automatically ').replace(/^manual_/,'manually ').replaceAll('_',' ');
   const reason=blocked?selected.accept_block_message||selected.reason:selected?.reason;
   const guidance=state.guided && state.mode==='review' && args.review_enabled!==false ?
     nextReviewId()===null?'No unreviewed fibers remain in the current view.':'Press Next unreviewed to resume guided review.' :
@@ -144,6 +164,26 @@ function updateMetadata(){
   }else $('verification').textContent='';
   points();controls();height();
 }
+function updateLengthDistribution(measured){
+  if(!$('length-distribution').open)return;
+  const target=$('length-bins');
+  if(!measured.length){target.textContent='No measured fibers.';return;}
+  let min=Infinity,max=-Infinity;
+  for(const {length_um:length} of measured){min=Math.min(min,length);max=Math.max(max,length);}
+  const count=min===max?1:Math.min(10,Math.ceil(Math.sqrt(measured.length)));
+  const width=(max-min)/count,bins=Array(count).fill(0);
+  for(const {length_um:length} of measured)bins[width?Math.min(count-1,Math.floor((length-min)/width)):0]++;
+  const list=document.createElement('ul');
+  const format=value=>Number(value.toPrecision(5));
+  const peak=Math.max(...bins);
+  bins.forEach((value,index)=>{
+    const item=document.createElement('li'),range=document.createElement('span'),bar=document.createElement('meter');
+    range.textContent=width?`${format(min+index*width)}–${format(min+(index+1)*width)} µm`:`${format(min)} µm`;
+    bar.min=0;bar.max=peak;bar.value=value;bar.setAttribute('aria-label',range.textContent);
+    item.append(range,bar,String(value));list.append(item);
+  });
+  target.replaceChildren(list);
+}
 function intersects(a,b){return a[0]<b[2] && b[0]<a[2] && a[1]<b[3] && b[1]<a[3];}
 function paintRect(rect){
   if(!assets)return;
@@ -157,8 +197,7 @@ function paintRect(rect){
     if(!id)continue;
     const obj=objects.get(id);if(!visible(obj))continue;
     const p=(row*width+col)*4;
-    const color=obj.approved?APPROVED_RGB:obj.needs_review && obj.manual===null && !obj.morphology_excluded?AMBIGUOUS_RGB:REJECTED_RGB;
-    const opacity=obj.locked_exclusion || obj.morphology_excluded?1:OVERLAY_OPACITY;
+    const color=args.review_colors[obj.review_state],opacity=args.review_opacity;
     for(let channel=0;channel<3;channel++)
       pixels[p+channel]=Math.round((1-opacity)*pixels[p+channel]+opacity*color[channel]);
   }
@@ -178,13 +217,13 @@ function paintObjects(ids){
     const bounds=assets.bounds.get(id);if(bounds)paintRect(bounds);
     const s=assets.sprites.get(id);if(s)paintRect([s.x,s.y,s.x+s.leader.width,s.y+s.leader.height]);
   }
-  diagnostic('redraw',{fiber_ids:Array.from(ids),layer:'segmentation mask',opacity:OVERLAY_OPACITY});
+  diagnostic('redraw',{fiber_ids:Array.from(ids),layer:'segmentation mask',opacity:args.review_opacity});
 }
 function reconcile(previous){
   objects=projected();
   const changed=new Set();
   for(const [id,obj] of objects){const old=previous.get(id);
-    if(!old || old.approved!==obj.approved || old.accepted!==obj.accepted || old.measurable!==obj.measurable ||
+    if(!old || old.review_state!==obj.review_state || old.accepted!==obj.accepted || old.measurable!==obj.measurable ||
        old.manual!==obj.manual || old.needs_review!==obj.needs_review || old.locked_exclusion!==obj.locked_exclusion || old.morphology_excluded!==obj.morphology_excluded ||
        // Confirmation must repaint even if the optimistic decision already
        // matches: a missed provisional draw must never become the saved view.
@@ -192,29 +231,26 @@ function reconcile(previous){
   if(state.inspected!=null && !visible(objects.get(state.inspected))){
     state.inspected=null;state.exclusionNotice='';
   }
-  const oldSelected=previous.get(state.selected),selected=objects.get(state.selected);
-  if(state.guided && state.mode==='review' && oldSelected?.manual===null && selected?.manual!==null)
-    state.selected=nextReviewId(state.selected);
   const moved=applySelectionRequest(args) || ensureReviewTarget();
   paintObjects(changed);updateMetadata();if(moved)focusSelected();
 }
-function reviewMask(id,color){
-  if(activeMask?.assets===assets && activeMask.id===id && activeMask.color===color)return activeMask;
+function reviewMask(id){
+  if(activeMask?.assets===assets && activeMask.id===id)return activeMask;
   const bounds=assets.reviewBounds.get(id);if(!bounds)return null;
   const [x,y,right,bottom]=bounds,width=right-x,height=bottom-y;
   const surface=window.parent.document.createElement('canvas');surface.width=width;surface.height=height;
   const context=surface.getContext('2d'),image=context.createImageData(width,height);
   function colorPixel(col,row){
     const p=(row*width+col)*4;
-    image.data[p]=color[0];image.data[p+1]=color[1];
-    image.data[p+2]=color[2];image.data[p+3]=235;
+    image.data[p]=36;image.data[p+1]=130;
+    image.data[p+2]=255;image.data[p+3]=255;
   }
   for(let row=0;row<height;row++)for(let col=0;col<width;col++){
     if(assets.labels[(y+row)*assets.width+x+col]===id)colorPixel(col,row);
   }
   for(const [px,py] of assets.hiddenMaskPixels[id]||[])colorPixel(px-x,py-y);
   context.putImageData(image,0,0);
-  activeMask={assets,id,color,surface,x,y};return activeMask;
+  activeMask={assets,id,surface,x,y};return activeMask;
 }
 function drawLocator(context,bounds,scale,color){
   if(!bounds)return;
@@ -247,29 +283,29 @@ function points(){
   locator.dataset.fiberId=canvas.dataset.inspectedFiberId;
   if(active){
     const bounds=assets.reviewBounds.get(id);
-    const color=obj.locked_exclusion?'#ff5f58':'#54e7ff';
-    const detailed=state.guided || state.inspected!=null || obj.morphology_excluded;
+    const detailed=(state.guided && obj.manual===null) || state.inspected!=null;
     const size=Math.max(1,1/scale);
-    drawLocator(locatorCtx,bounds,scale,color);
-    if(!state.showOverlay || !detailed)drawLocator(previewCtx,bounds,scale,color);
-    if(state.showOverlay && !detailed)drawSamples(assets.centerlines[id],'rgba(0,0,0,.55)',size);
-    const mask=state.showOverlay && detailed?reviewMask(id,obj.locked_exclusion?REJECTED_RGB:ACTIVE_REVIEW_RGB):null;
+    drawLocator(locatorCtx,bounds,scale,SELECTION_BLUE);
+    const mask=state.showOverlay?reviewMask(id):null;
+    if(!mask)drawLocator(previewCtx,bounds,scale,SELECTION_BLUE);
     if(mask){
       previewCtx.save();
-      // A small white halo gives thin/dark masks contrast at any display scale.
-      // The blue fill follows the measured mask, including occluded pixels.
-      previewCtx.shadowColor='#fff';previewCtx.shadowBlur=3/scale;
+      // Expand the mask outward and clear its interior from the selection layer.
+      const offset=Math.max(1,1.25/scale);
+      for(const [dx,dy] of [[-offset,0],[offset,0],[0,-offset],[0,offset]])
+        previewCtx.drawImage(mask.surface,mask.x+dx,mask.y+dy);
+      previewCtx.globalCompositeOperation='destination-out';
       previewCtx.drawImage(mask.surface,mask.x,mask.y);
-      previewCtx.shadowBlur=0;
-      previewCtx.drawImage(mask.surface,mask.x,mask.y);
-      drawSamples(assets.centerlines[id],'#102039',size);
-      drawSamples(assets.diameterPoints[id],'#ffca36',size);
-      previewCtx.lineWidth=1.5/scale;
-      previewCtx.strokeStyle='#102039';
-      for(const [x,y] of obj.endpoints){
-        previewCtx.beginPath();previewCtx.arc(x+.5,y+.5,4/scale,0,2*Math.PI);previewCtx.stroke();
-      }
       previewCtx.restore();
+      drawSamples(assets.centerlines[id],'rgba(12,24,42,.65)',size);
+      if(detailed){
+        drawSamples(assets.diameterPoints[id],'#ffca36',size);
+        previewCtx.lineWidth=1.5/scale;
+        previewCtx.strokeStyle='#102039';
+        for(const [x,y] of obj.endpoints){
+          previewCtx.beginPath();previewCtx.arc(x+.5,y+.5,4/scale,0,2*Math.PI);previewCtx.stroke();
+        }
+      }
     }
   }
   if(!['outline','reference'].includes(state.mode) || !state.points.length)return;
@@ -307,19 +343,21 @@ function enqueue(action,extra={}){
   const previous=objects;
   const token=window.crypto.randomUUID?window.crypto.randomUUID():Date.now()+'-'+Math.random();
   state.queue.push(Object.assign({action,token},extra));
-  reconcile(previous);status(action==='select'?'Updating review target…':'Saving corrections… Keep this tab open until all corrections are saved.');pump();
+  reconcile(previous);status(action==='select'?'Updating review target…':saveStatus());pump();
   return true;
 }
 function classify(id,action,extra={}){
   if(!editable() || state.inspected!=null || state.mode!=='review' || !selectable(objects.get(id)))return;
   state.exclusionNotice='';
-  const before=objects.get(id).approved;
-  state.selected=id;
-  const next=state.guided && state.mode==='review'?nextReviewId(id,1,id):id;
-  if(!enqueue(action,Object.assign({fiber_id:id,next_fiber_id:next,guided:state.guided,view_mode:state.viewMode},extra)))return;
-  if(state.guided && state.mode==='review'){
-    state.selected=next;state.reviewInitialized=true;focusSelected();updateMetadata();
+  const before=objects.get(id).approved,priorSelection=state.selected;
+  const advance=state.guided && (extra.x===undefined || state.viewMode==='review');
+  const next=advance?nextReviewId(id,1,id):id;
+  state.selected=next;state.reviewInitialized=true;
+  state.overlapIds=[];
+  if(!enqueue(action,Object.assign({fiber_id:id,next_fiber_id:next,guided:state.guided,view_mode:state.viewMode},extra))){
+    state.selected=priorSelection;updateMetadata();return;
   }
+  if(advance)focusSelected();
   diagnostic('decision',{fiber_id:id,action,approved_before:before,approved_after:objects.get(id).approved,
     included_in_measurements:objects.get(id).accepted && objects.get(id).measurable});
 }
@@ -335,6 +373,7 @@ function selectNext(direction=1){
   if(!ready || args.review_enabled===false || barrier() || state.mode!=='review')return;
   state.exclusionNotice='';
   state.inspected=null;
+  state.overlapIds=[];
   if(state.guided){
     state.selected=nextReviewId(state.selected,direction);state.reviewInitialized=true;
     focusSelected();updateMetadata();syncSelection();canvas.focus({preventScroll:true});return;
@@ -346,7 +385,7 @@ function selectNext(direction=1){
   state.selected=ids[index<0?(direction>0?0:ids.length-1):(index+direction+ids.length)%ids.length];
   focusSelected();updateMetadata();syncSelection();canvas.focus({preventScroll:true});
 }
-function setMode(mode){if(!editable())return;const oldMode=state.mode;state.mode=mode;state.exclusionNotice='';state.resolving=false;state.inspected=null;
+function setMode(mode){if(!editable())return;const oldMode=state.mode;state.mode=mode;state.exclusionNotice='';state.resolving=false;state.inspected=null;state.overlapIds=[];
   if(mode==='reference'){state.points=[];state.referenceContext=args.reference_context;}
   if(mode==='review' && state.guided){state.selected=nextReviewId();state.reviewInitialized=true;focusSelected();}
   if(oldMode==='reference' || mode==='reference')paintRect([0,0,canvas.width,canvas.height]);
@@ -370,7 +409,7 @@ $('diagnostics').onchange=e=>{
   $('click-log').textContent=JSON.stringify(state.trace||[],null,2);height();
 };
 $('guided').onchange=e=>{
-  state.guided=e.target.checked;state.reviewInitialized=false;state.inspected=null;state.exclusionNotice='';
+  state.guided=e.target.checked;state.reviewInitialized=false;state.inspected=null;state.exclusionNotice='';state.overlapIds=[];
   if(state.guided){state.selected=nextReviewId();state.reviewInitialized=true;focusSelected();}
   updateMetadata();syncSelection();
 };
@@ -386,6 +425,10 @@ $('showShort').onchange=e=>{
 $('showOverlay').onchange=e=>{
   state.showOverlay=e.target.checked;paintRect([0,0,canvas.width,canvas.height]);updateMetadata();
 };
+$('length-distribution').ontoggle=()=>{
+  if(ready)updateLengthDistribution(Array.from(objects.values()).filter(o=>o.accepted));
+  height();
+};
 zoom.oninput=()=>{state.zoom=zoom.value;resize();if(state.mode==='review')focusSelected();};
 function imagePosition(event,surface){
   const box=surface.getBoundingClientRect();
@@ -395,62 +438,82 @@ function inspect(obj){
   state.inspected=obj.fiber_id;
   focusSelected();updateMetadata();
 }
-originalCanvas.onclick=e=>{
-  if(!ready || state.mode!=='review' || barrier())return;
-  const [x,y]=imagePosition(e,originalCanvas);
-  if(x<0 || y<0 || x>=originalCanvas.width || y>=originalCanvas.height)return;
-  const obj=objects.get(assets.labels[Math.floor(y)*assets.width+Math.floor(x)]);
-  if(!visible(obj))return;
+function hitTest(event,surface){
+  const [x,y]=imagePosition(event,surface);
+  if(x<0 || y<0 || x>=surface.width || y>=surface.height)return null;
+  const index=Math.floor(y)*assets.width+Math.floor(x),id=assets.labels[index];
+  const targets=visible(objects.get(id))?[id,...(assets.overlappingIds.get(index)||[])
+    .filter(fid=>visible(objects.get(fid)))]:[];
+  return {x,y,id,targets};
+}
+function selectForInspection(obj){
   state.exclusionNotice='';
   if(editable() && selectable(obj)){
     state.inspected=null;state.selected=obj.fiber_id;state.reviewInitialized=true;
     focusSelected();updateMetadata();syncSelection();canvas.focus({preventScroll:true});
   }else inspect(obj);
+}
+function chooseOverlap(ids){
+  state.overlapIds=ids;state.inspected=null;state.selected=null;state.reviewInitialized=true;
+  state.exclusionNotice='Several masks share this pixel. Choose a fiber ID, then accept or reject it.';
+  updateMetadata();syncSelection();status(state.exclusionNotice);
+}
+$('overlap-id').onchange=e=>{
+  const obj=objects.get(Number(e.target.value));
+  if(visible(obj))selectForInspection(obj);
+};
+originalCanvas.onclick=e=>{
+  if(!ready || state.mode!=='review' || barrier())return;
+  const hit=hitTest(e,originalCanvas);
+  if(!hit?.targets.length)return;
+  state.overlapIds=[];
+  if(hit.targets.length>1)chooseOverlap(hit.targets);
+  else selectForInspection(objects.get(hit.targets[0]));
 };
 canvas.oncontextmenu=e=>{if(state?.mode==='review')e.preventDefault();};
-canvas.onpointerdown=e=>{down=ready && !barrier()?{x:e.clientX,y:e.clientY,button:e.button,assetKey:committedKey}:null;};
+canvas.onpointerdown=e=>{
+  const hit=ready && !barrier() && (e.button===0 || e.button===2)?hitTest(e,canvas):null;
+  down=hit?{x:e.clientX,y:e.clientY,button:e.button,pointerId:e.pointerId,id:hit.id,assetKey:committedKey}:null;
+};
+canvas.onpointercancel=()=>{down=null;};
 canvas.onpointerup=e=>{
-  if(!ready || barrier() || !down || down.assetKey!==committedKey || Math.hypot(e.clientX-down.x,e.clientY-down.y)>5)return;
-  const button=down.button;down=null;
-  const [x,y]=imagePosition(e,canvas);
-  if(x<0 || y<0 || x>=canvas.width || y>=canvas.height)return;
+  const start=down;down=null;
+  if(!ready || barrier() || !start || start.assetKey!==committedKey || start.pointerId!==e.pointerId ||
+     start.button!==e.button || Math.hypot(e.clientX-start.x,e.clientY-start.y)>5)return;
+  const hit=hitTest(e,canvas);
+  if(!hit)return;
+  const {x,y,id,targets}=hit,button=start.button;
   canvas.focus({preventScroll:true});
   if(['outline','reference'].includes(state.mode)){
     if(button!==0 || !editable())return;
     if(state.points.length>=512){status('Maximum 512 vertices; save or clear this outline.');return;}
     state.points.push([x,y]);points();controls();return;
   }
-  const id=assets.labels[Math.floor(y)*assets.width+Math.floor(x)],obj=objects.get(id);
-  if(!editable()){if(visible(obj))inspect(obj);return;}
+  if(id!==start.id)return;
+  state.overlapIds=[];
+  state.exclusionNotice='';
+  if(targets.length>1){chooseOverlap(targets);return;}
+  const obj=objects.get(targets[0]);
+  if(!editable() || e.shiftKey){if(obj)selectForInspection(obj);return;}
   diagnostic('click',{button,mode:state.mode,client_xy:[e.clientX,e.clientY],image_xy:[x,y],
     fiber_id:id,approved_before:obj?.approved??false});
-  if(visible(obj) && !selectable(obj)){
-    state.exclusionNotice=`Fiber ${id} · ${obj.locked_exclusion || obj.morphology_reason || 'Available in free-form inspection'}`;
-    if(obj.shape_details)state.exclusionNotice+=' · '+obj.shape_details;
+  if(obj?.locked_exclusion){
+    state.exclusionNotice=`Fiber ${obj.fiber_id} · ${obj.locked_exclusion}`;
     if(obj.verification_excluded)inspect(obj);
     status(state.exclusionNotice);return;
   }
-  const wasInspecting=state.inspected!=null;
   state.inspected=null;
-  state.exclusionNotice='';
-  if(!visible(obj)){
+  if(!obj){
     state.selected=null;updateMetadata();
     syncSelection();
-    status('No visible detected object at that pixel. Selection cleared; background never selects a neighbor.');return;
-  }
-  if((state.guided || obj.morphology_excluded || wasInspecting) &&
-     (state.selected!==id || wasInspecting) && (button===0 || button===2)){
-    state.selected=id;state.reviewInitialized=true;focusSelected();updateMetadata();syncSelection();return;
+    status('No visible detected fiber at that pixel.');return;
   }
   const action=button===2?'reject':state.clickMode==='toggle' && obj.approved?'reject':'accept';
-  if(button===0 || button===2)classify(id,action,{x,y});
+  classify(id,action,{x,y});
 };
 canvas.onpointermove=e=>{
   if(!ready || state.mode!=='review'){canvas.title='';return;}
-  const box=canvas.getBoundingClientRect();
-  const x=Math.floor((e.clientX-box.left)*canvas.width/box.width);
-  const y=Math.floor((e.clientY-box.top)*canvas.height/box.height);
-  const obj=objects.get(assets.labels[y*assets.width+x]);
+  const hit=hitTest(e,canvas),obj=objects.get(hit?.targets[0]);
   const reason=obj?.locked_exclusion || obj?.morphology_reason;
   canvas.title=visible(obj) && reason?`Fiber ${obj.fiber_id} · ${reason} · ${obj.shape_details}`:'';
 };
@@ -492,7 +555,7 @@ async function loadAssets(data){
         else bounds.set(id,[x,y,x+1,y+1]);}
     }
     mapCanvas.width=0;mapCanvas.height=0;
-    const hiddenMaskPixels=data.hidden_mask_pixels||{},reviewBounds=new Map(bounds);
+    const hiddenMaskPixels=data.hidden_mask_pixels||{},reviewBounds=new Map(bounds),overlappingIds=new Map();
     for(const [id,pixels] of Object.entries(hiddenMaskPixels)){
       const box=bounds.get(Number(id));
       if(!box)continue;
@@ -500,10 +563,12 @@ async function loadAssets(data){
       for(const [x,y] of pixels){
         full[0]=Math.min(full[0],x);full[1]=Math.min(full[1],y);
         full[2]=Math.max(full[2],x+1);full[3]=Math.max(full[3],y+1);
+        const index=y*width+x,ids=overlappingIds.get(index)||[];
+        ids.push(Number(id));overlappingIds.set(index,ids);
       }
       reviewBounds.set(Number(id),full);
     }
-    return {original,baseCtx,width,height,labels,bounds,reviewBounds,hiddenMaskPixels,
+    return {original,baseCtx,width,height,labels,bounds,reviewBounds,hiddenMaskPixels,overlappingIds,
       centerlines:data.centerlines||{},diameterPoints:data.diameter_points||{},sprites:new Map()};
   })();
   shared.assets.set(key,promise);
@@ -544,7 +609,7 @@ window.addEventListener('message',async event=>{
   }
   if(state.policy!==data.policy_key){
     if(pending().length)notice=`Selection settings changed; ${pending().length} pending previews were canceled. Check confirmed decisions in the saved history.`;
-    state.queue=[];state.inflight=null;state.policy=data.policy_key;state.exclusionNotice='';
+    state.queue=[];state.inflight=null;state.policy=data.policy_key;state.exclusionNotice='';state.overlapIds=[];
   }
   const visibilityChanged=args?.hide_auto_exclusions!==data.hide_auto_exclusions;
   args=data;
@@ -586,6 +651,7 @@ window.addEventListener('message',async event=>{
     assets=next;committedKey=data.asset_key;
     if(changed){
       activeMask=null;
+      state.overlapIds=[];
       for(const c of [canvas,originalCanvas,preview,locator]){c.width=assets.width;c.height=assets.height;}
       originalCtx.drawImage(assets.original,0,0);state.layouts=new Map();
     }
@@ -596,6 +662,8 @@ window.addEventListener('message',async event=>{
     $('guided').checked=state.guided;
     $('diagnostics').checked=!!state.diagnostics;$('click-log').textContent=JSON.stringify(state.trace||[],null,2);
     $('original-note').textContent=data.original_note||'';$('original-note').hidden=!data.original_note;
+    for(const swatch of document.querySelectorAll('[data-review-color]'))
+      swatch.style.setProperty('--swatch',`rgb(${data.review_colors[swatch.dataset.reviewColor].join(',')})`);
     ready=true;
     if(changed){objects=projected();const moved=applySelectionRequest(data) || ensureReviewTarget();paintRect([0,0,canvas.width,canvas.height]);updateMetadata();resize();
       viewport.scrollLeft=state.scroll[0];viewport.scrollTop=state.scroll[1];syncScroll(viewport,originalViewport);
@@ -608,7 +676,7 @@ window.addEventListener('message',async event=>{
     }
     if(state.refocusAfterRender){state.refocusAfterRender=false;focusSelected();}
     if(state.repaintAfterReference){state.repaintAfterReference=false;paintRect([0,0,canvas.width,canvas.height]);points();}
-    status(pending().length?'Saving corrections… Keep this tab open until all corrections are saved.':state.exclusionNotice||notice||'All corrections saved. A/R/N and Undo/Redo work when the image has keyboard focus.');
+    status(pending().length?saveStatus():state.exclusionNotice||notice||'All corrections saved. A/R/N and Undo/Redo work when the image has keyboard focus.');
     if(state.syncCursorAfterRender && !pending().length){state.syncCursorAfterRender=false;syncSelection();}
     pump();
   }catch(error){if(id!==generation)return;ready=false;controls();status(error.message+' Review is disabled; refresh before editing.');}
