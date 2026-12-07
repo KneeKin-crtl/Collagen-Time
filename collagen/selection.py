@@ -172,6 +172,7 @@ def apply_selection(table, filters):
                           morphology_override_available=bool(morphology and not hard),
                           verification_excluded=verification_excluded, verification_reviewable=verification_reviewable,
                           verification_pending=verification_reviewable and manual is None,
+                          manual_accept_eligible=not hard,
                           automatic_exclusion_reason=';'.join(automatic_reasons),
                           exclusion_reason=';'.join(reasons), quality_flags=';'.join(dict.fromkeys(quality)),
                           selection_override=override, area_um2=float(area), mean_width_px=float(width),
@@ -185,7 +186,8 @@ def apply_selection(table, filters):
                           measurement_status='unavailable' if not finite else 'partial_or_flagged'
                           if hard or row.get('border_touch', False) else 'measurable'))
     boolean = ('morphology_excluded', 'morphology_override_available', 'requires_manual_review',
-               'included_in_measurement_statistics', 'verification_excluded', 'verification_reviewable', 'verification_pending')
+               'included_in_measurement_statistics', 'verification_excluded', 'verification_reviewable',
+               'verification_pending', 'manual_accept_eligible')
     for name in ('morphology_reason', 'selection_category', 'automatic_category', 'automatic_exclusion_reason', 'exclusion_reason',
                  'quality_flags', 'selection_override', 'area_um2', 'mean_width_px', 'mean_diameter_nm',
                  'diameter_sd_nm', 'filter_thresholds', 'classification',

@@ -1,79 +1,49 @@
-# Active fiber review highlight
+# Active fiber review
 
-**Guided review** is on by default. In Review mode, the first visible object
-without a saved human label becomes the active target. Its exact segmentation
-mask is highlighted in blue with a small white halo for contrast.
-Only this one object receives the temporary highlight. The toolbar names the
-same ID, and the Object ID dropdown shares the cursor. The viewer displays
-calibrated length, approximate mean diameter, and diameter sample count for
-that ID. The dark centerline and endpoint rings show the geometry used for
-length, and gold marks the pixels sampled for the distance-transform diameter.
-Candidates with missing measurements display unavailable values. Older saved
-outlines can still show their centerline and values when sample coordinates
-were never recorded.
+In **Review fibers** mode, left-click an analysis mask to accept it and right-click
+to reject it. The decision applies to the fiber ID at the clicked original-image
+pixel, including when a different fiber is selected. Direct decisions keep the
+clicked fiber selected so you can inspect or reverse the decision in place.
 
-Accept/Reject, A/R and clicks on the active fiber apply to the displayed ID and
-immediately preview the decision in green/red. Clicking a different fiber in
-guided review selects it for inspection before a decision. Guided review moves to the next visible unreviewed
-ID in ascending order, wrapping only among unreviewed objects. A queued decision
-captures its own target ID before the cursor moves. A failed save restores the
-failed object's target and confirmed decision. Once no unreviewed objects remain
-in the current view, the cursor and blue layer clear and Accept/Reject disable;
-Next never silently falls back to already reviewed objects in Guided review.
+Shift-click, click the original image, or use **Object ID** to inspect a fiber
+before deciding. When recorded masks share a pixel, choose an ID in **Fibers at
+this pixel**, then use the toolbar or keyboard. A crossing detected as one
+connected mask has one ID. Use **Outline selected fiber** to trace an individual
+fiber when the displayed geometry supports an outline.
 
-Next (N/P or arrow keys) and explicit Object ID choices can change the cursor
-without saving a correction or creating a training example. The cursor is display
-state, not a measurement or a stored classification. Filter changes keep a visible
-target, or choose a visible unreviewed replacement when the target is hidden.
-Clicking background clears the target without choosing a neighbor. Press Next
-to resume. Entering Outline mode clears the blue layer; returning to Review mode
-selects an unreviewed target again. Turn Guided review off to use the previous
-free-form inspection/outline-repair workflow and its dashed selection bounds.
+A blue outline follows the exact selected mask. The centerline, endpoint rings
+and gold diameter samples show the measurement geometry for that ID. The toolbar
+and Object ID dropdown share the target. **Show segmentation overlay** switches
+the analysis pane to source pixels and keeps the location marker.
 
-## Implementation
+## Guided review
 
-- `assets/fiber_editor/editor.js` uses the existing `state.selected` for toolbar
-  actions and a bounded single-mask surface. It draws on the existing
-  `outline-preview` canvas, in original image coordinates. That canvas is
-  pointer-transparent and shares the source canvas's size, scale and scrolling.
-  The composited click map stores one ID per pixel. The review layer restores
-  occluded mask pixels by ID from the baseline labels and saved outline masks,
-  so one outline cannot remove part of a different fiber's highlight.
-  Centerline, endpoints and width samples use the original-image coordinates
-  retained when that same fiber was measured.
-- The preview is cleared before drawing a new target. Normal redraws, sprite
-  confirmations, responsive resizing and iframe replacement restore the cursor
-  from the existing browser state. Zooming recenters on the active fiber. Reopening a new browser page starts from the
-  first remaining unreviewed object in that view.
-- `collagen/review_ui.py` mirrors explicit Object ID changes with a transient
-  `selection_request`. Selection-only component messages validate the context
-  and target without calling `ReviewSession.correct` or writing review history.
-  Accepted/rejected event payloads carry the next cursor separately from the
-  object's immutable decision target.
-- `data-active-fiber-id` on the main and preview canvases exposes the exact visual
-  target for browser verification. The blue layer never changes the original
-  canvas, green/red decision canvas, segmentation labels, ID layouts or exports.
+**Guided review** starts with an unreviewed target. A toolbar or keyboard
+accept/reject advances to the next eligible unreviewed fiber. Press **N** or
+**Right Arrow** to advance. Use **P** or **Left Arrow** to go back. Background
+clicks clear the selection, and entering Outline mode switches clicks to adding
+vertices. A completed guided queue clears the target. Select any visible
+reviewable fiber to change its previous decision.
 
-The highlight is **steady, not animated**. There are no blink timers or animation
-loops to leak across mode changes or iframe replacement. This prioritizes reliable
-mask identity and avoids flicker. Green approval and numerical measurement
-eligibility remain separate, as documented in [approval-highlights.md](approval-highlights.md).
+The browser converts clicks using the displayed canvas bounds and the original
+resolution label map. The server verifies the original pixel and ID for direct
+hits. Every queued decision carries its own fiber ID. Blue edges and measurement
+markers use a pointer-transparent layer in the same source coordinates. This
+layer follows zoom, scroll and resize and stays out of exported overlays.
+
+The browser previews each decision immediately. The confirmation names its fiber ID
+after SQLite acknowledges the correction. A failed save restores the confirmed
+decision and target. Saved decisions restore when the same original and exact masks
+are reopened. [Review states and measurement exports](approval-highlights.md)
 
 ## Verification
 
-The existing browser harness exercises default initial selection, mask pixels,
-non-target/background pixels, exact toolbar IDs, Object ID cursor synchronization,
-both decision directions, completion, Undo/Redo, failed-save restoration, zoom,
-scroll, resize, mode changes and unchanged source pixels. Its earlier free-form
-review, outline, queue, persistence and export checks remain enabled with Guided
-review explicitly switched off. App tests independently check Object ID advancement,
-selection-only messages, rejected invalid cursor IDs and unchanged geometry/history.
-
-Run the source browser harness with an isolated test database:
+Run the source browser harness with its isolated test image and database.
 
 ```bash
-python tools/check_feedback_browser.py --python /path/to/python --network-latency-ms 250 --output-dir active-review-results
+python tools/check_feedback_browser.py --network-latency-ms 250 --output-dir active-review-results
 ```
 
-Use `--executable` on Windows for the packaged application. Tests use generated
-fixtures only and do not establish scientific measurement accuracy.
+Use `--executable` to run the same check on the packaged Windows application.
+The generated fixtures cover first-click decisions, image-coordinate mapping,
+overlapping masks, undo, reopened sessions and exports.

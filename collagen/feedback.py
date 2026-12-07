@@ -144,6 +144,13 @@ class FeedbackStore:
         with self.connect() as con:
             return con.execute('SELECT 1 FROM analyses WHERE analysis_key=?', (key,)).fetchone() is not None
 
+    def detected_mask_signatures(self, analysis_key):
+        with self.connect() as con:
+            rows = con.execute("SELECT fiber_id,bbox,mask FROM objects WHERE analysis_key=? AND kind='detected'",
+                               (analysis_key,))
+            return {row['fiber_id']: fingerprint(json.loads(row['bbox']), zlib.decompress(row['mask']))
+                    for row in rows}
+
     def register(self, key, image_key, name, source_sha, image, parameters, objects):
         """Registration, including all masks, is atomic; repeated analyses keep history."""
         with self.connect() as con:
@@ -235,6 +242,8 @@ class FeedbackStore:
             if not obj:
                 raise ValueError('Select an active object in this analysis.')
             self.assign_role(con, analysis_key, role)
+            if obj['manual_classification'] == label:
+                return False
             self.event(con, analysis_key, obj, 'classification', label, 1, automatic, model_id, token,
                        selection_context=selection_context)
             self.bump(con)

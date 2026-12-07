@@ -12,7 +12,7 @@ import streamlit.components.v1 as components
 
 from .resources import resource_root
 from .exclusions import BOUNDARY_REASON, LENGTH_REASON
-from .quality import approval_block_details, review_approved_candidates
+from .quality import approval_block_details, counted_candidates, review_states
 
 editor_path = resource_root() / 'assets' / 'fiber_editor'
 fiber_editor = components.declare_component('fiber_editor', path=str(editor_path))
@@ -108,7 +108,7 @@ def label_sprite(labels, item):
 def editor_objects(table):
     """Small changing decision records, separate from immutable image payloads."""
     objects=[]
-    for row,approved in zip(table.to_dict('records'),review_approved_candidates(table)):
+    for row, state, included in zip(table.to_dict('records'), review_states(table), counted_candidates(table)):
         if not row.get('visible_in_overlay',True):
             continue
         boundary = bool(row.get('boundary_excluded', row.get('border_touch', False)))
@@ -131,7 +131,8 @@ def editor_objects(table):
         category=row.get('selection_category','accepted' if row['review_status']=='accepted' else 'ambiguous')
         automatic=row.get('automatic_category',category)
         manual=row.get('manual_classification')
-        hard = automatic in ('too_small','ambiguous') and not verification_reviewable
+        hard = not row.get('manual_accept_eligible',
+                           automatic not in ('too_small', 'ambiguous') or verification_reviewable)
         # A superseded object has no editable visible mask. Remaining hard gates
         # cannot be waived by a color change; the explicit human label is saved.
         finite=np.isfinite([row.get('length_um',np.nan),row.get('mean_diameter_um',np.nan)]).all()
@@ -148,8 +149,9 @@ def editor_objects(table):
             saved_event=0
         verification = {name: float(row['verification_' + name]) if pd.notna(row.get('verification_' + name)) else None
                         for name in ('confidence', 'contrast', 'evidence')}
-        objects.append(dict(fiber_id=int(row['fiber_id']), accepted=row['review_status']=='accepted',
-                            approved=bool(approved),
+        objects.append(dict(fiber_id=int(row['fiber_id']), accepted=bool(included),
+                            approved=state in ('automatic_accepted', 'manual_accepted'),
+                            review_state=state,
                             length_excluded=short,
                             morphology_excluded=bool(row.get('morphology_excluded', False)),
                             morphology_reason=morphology,
@@ -160,7 +162,8 @@ def editor_objects(table):
                             verification_status=row.get('verification_status', 'disabled'),
                             verification_reason=verification_reason,
                             verification=verification,
-                            guided_eligible=not exclusion and (automatic == 'accepted' or verification_reviewable),
+                            guided_eligible=not exclusion and
+                            (automatic == 'accepted' or verification_reviewable or state == 'needs_review'),
                             measurable=bool(finite and not hard),
                             length_um=float(row['length_um']) if pd.notna(row.get('length_um')) and np.isfinite(row['length_um']) else None,
                             mean_diameter_um=float(row['mean_diameter_um']) if pd.notna(row.get('mean_diameter_um')) and np.isfinite(row['mean_diameter_um']) else None,
@@ -169,9 +172,10 @@ def editor_objects(table):
                             category=category, automatic_category=automatic,
                             manual=manual if isinstance(manual,str) else None,
                             saved_event=saved_event,
-                            can_accept=not hard and not exclusion and (not morphology or row.get('morphology_override_available', finite)),
+                            can_accept=bool(finite and not hard and not exclusion
+                                            and (not morphology or row.get('morphology_override_available', finite))),
                             automatic_reason=row.get('automatic_exclusion_reason',row.get('qc_flags','')),
                             reason=row.get('exclusion_reason',row.get('qc_flags','')),
-                            needs_review=bool(row.get('requires_manual_review',row['review_status']!='accepted')),
+                            needs_review=state == 'needs_review',
                             **details))
     return objects

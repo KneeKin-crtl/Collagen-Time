@@ -471,7 +471,7 @@ def test_physical_filters_change_eligibility_without_geometry_or_image_encoding(
         assert app.dataframe[0].value.selection_category.tolist()==['too_small']
         assert json.loads(app.json[0].value)['accepted_measurement_count']==0
         assert app.session_state['review_context']!=context
-        assert widget(app,'button','Mark accepted').disabled
+        assert not widget(app,'button','Mark accepted').disabled
         key = app.session_state['_active_review'].analysis_key
         app.session_state['review-guided-' + key] = False
         app.run(timeout=30)
@@ -506,7 +506,7 @@ def test_ambiguous_approval_reports_actual_geometry_and_offers_existing_outline(
     row=app.dataframe[0].value.iloc[0]
     assert row.manual_classification=='accepted' and not row.included_in_measurement_statistics
     assert np.isnan(row.length_um) and np.isnan(row.mean_diameter_um)
-    assert 'not included in measurements' in app.success[0].value
+    assert 'Fiber 1 manually accepted. Excluded from measurements.' in app.success[0].value
     assert 'crossing or branching geometry' in app.success[0].value
     args=json.loads(app.main.get('component_instance')[0].proto.json_args)
     obj=args['objects'][0]
