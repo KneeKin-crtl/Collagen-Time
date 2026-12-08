@@ -153,13 +153,15 @@ def apply_selection(table, filters):
         cv = (100 * row['diameter_sd_um'] / diameter
               if row.get('diameter_samples', 0) >= 8 and finite else np.nan)
         inconsistent = bool(filters.max_diameter_cv_pct and cv > filters.max_diameter_cv_pct)
-        pending_edit = row.get('manual_branch_correction') is True
+        mask_edit = row.get('manual_segmentation_edit') is True
+        pending_edit = mask_edit or row.get('manual_branch_correction') is True
         if (category == 'accepted' and inconsistent) or (pending_edit and not hard and category != 'ambiguous'):
             category = 'ambiguous'
         if inconsistent:
             reasons.append('Inconsistent apparent diameter')
         if pending_edit:
-            reasons.append('Branch correction requires explicit review')
+            reasons.append('Segmentation edit requires explicit review' if mask_edit else
+                           'Branch correction requires explicit review')
         automatic_category, automatic_reasons = category, reasons.copy()
         manual = row.get('manual_classification')
         override = ''
@@ -168,7 +170,7 @@ def apply_selection(table, filters):
         elif manual == 'accepted' and not hard:
             category, reasons = 'accepted', []
             if pending_edit:
-                override = 'manual_branch_correction'
+                override = 'manual_segmentation_edit' if mask_edit else 'manual_branch_correction'
             elif automatic_category != 'accepted':
                 if verification_reviewable:
                     override = 'manual_override_original_verification'
