@@ -25,6 +25,7 @@ def image_bytes(image):
 @pytest.fixture
 def uploads(monkeypatch):
     st.cache_data.clear()
+    st.cache_resource.clear()
     files = {}
 
     def upload(label, **kwargs):
@@ -49,11 +50,19 @@ def analysis_summary(app):
     return json.loads(next(e for e in app.json if '"accepted_isolated_count"' in e.value).value)
 
 
+def finish_analysis(app):
+    # AppTest does not run periodic Streamlit fragments automatically.
+    if 'analysis_job' in app.session_state:
+        assert app.session_state['analysis_job'].progress.finished.wait(30)
+        app.run(timeout=30)
+    return app
+
+
 def submit(app, calibration=.5, bright=True):
     widget(app, 'number_input', 'Calibration (µm/pixel)').set_value(calibration)
     widget(app, 'checkbox', 'Bright fibers on dark background').set_value(bright)
     widget(app, 'button', 'Run Analysis').click().run(timeout=30)
-    return app
+    return finish_analysis(app)
 
 
 def test_app_initial_render(uploads):
@@ -288,7 +297,8 @@ def test_comparison_remains_available_when_review_storage_is_unwritable(uploads)
     image = np.zeros((80, 120), np.uint16)
     image[30:39, 15:100] = 45000
     uploads['image'] = ('readonly.tiff', image_bytes(image))
-    with patch('collagen.review_ui.FeedbackStore', side_effect=OSError('Read only')):
+    with patch('collagen.analysis_job.FeedbackStore', side_effect=OSError('Read only')), \
+         patch('collagen.review_ui.FeedbackStore', side_effect=OSError('Read only')):
         app = submit(AppTest.from_file(APP).run(timeout=30))
     assert not app.exception
     assert 'Manual review storage is unavailable' in app.error[0].value
@@ -300,7 +310,8 @@ def test_comparison_remains_available_when_review_storage_is_unwritable(uploads)
     old_asset_key=args['asset_key']
     image[0,0]=1
     uploads['image']=('another-readonly.tiff',image_bytes(image))
-    with patch('collagen.review_ui.FeedbackStore', side_effect=OSError('Read only')):
+    with patch('collagen.analysis_job.FeedbackStore', side_effect=OSError('Read only')), \
+         patch('collagen.review_ui.FeedbackStore', side_effect=OSError('Read only')):
         app.run(timeout=30)
         submit(app)
     replacement=json.loads(app.main.get('component_instance')[0].proto.json_args)
@@ -551,6 +562,7 @@ def test_app_boundary_margin_reanalyzes_and_removes_candidate_from_review(upload
     assert app.dataframe[0].value.fiber_id.tolist() == [1, 2]
     widget(app, 'number_input', 'Boundary exclusion margin (pixels)').set_value(2)
     widget(app, 'button', 'Run Analysis').click().run(timeout=30)
+    finish_analysis(app)
     assert not app.exception and not app.error
     assert app.dataframe[0].value.fiber_id.tolist() == [2]
     assert app.dataframe[1].value.boundary_distance_px.tolist() == [2]
@@ -596,8 +608,10 @@ def test_morphology_controls_and_reset_reuse_current_image(uploads):
     widget(app, 'checkbox', 'Automatic non-fibrous structure exclusion').uncheck().run(timeout=30)
     assert analysis_summary(app)['morphology_excluded_count'] == 0
     widget(app, 'checkbox', 'Automatic image-border exclusion').uncheck().run(timeout=30)
+    finish_analysis(app)
     assert analysis_summary(app)['boundary_excluded_count'] == 0
     widget(app, 'button', 'Reset morphology defaults').click().run(timeout=30)
+    finish_analysis(app)
     assert not app.exception and not app.error
     summary = analysis_summary(app)
     assert summary['boundary_excluded_count'] == 1 and summary['morphology_excluded_count'] == 2

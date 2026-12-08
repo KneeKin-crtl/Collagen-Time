@@ -505,12 +505,29 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert states()==[(1,'accepted',1),(2,'rejected',1),(3,None,1)]
     click(50,75);wait_saved();assert color(50,75)==[40,133,78]
     click(50,75,button='right');wait_saved();assert color(50,75)==[183,104,103]
-    for _ in range(4):
-        editor().locator('#undo').click();wait_saved()
+    # A verification refresh can unmount the iframe before a second event
+    # saves the cursor. Restore it together with the history change.
+    page.evaluate('''() => {
+        window.undoActions=[];
+        window.recordUndoAction=({data})=>{
+            if(data?.type==='streamlit:setComponentValue' && ['undo','select'].includes(data.value?.action))
+                window.undoActions.push(data.value.action);
+        };
+        window.addEventListener('message', window.recordUndoAction, true);
+    }''')
+    for expected in (None,None,1,1):
+        editor().locator('#undo').click();wait_saved();active(expected)
+    assert page.evaluate('''() => {
+        window.removeEventListener('message', window.recordUndoAction, true);
+        return window.undoActions;
+    }''') == ['undo'] * 4
     assert states()==before_states
+    object_id=page.get_by_role('combobox',name='Object ID',exact=True)
+    expect(object_id).to_have_value('1')
     page.get_by_role('button',name='Reset verification defaults',exact=True).click()
     expect(page.get_by_text('Original image verification · 0 automatically excluded · 0 awaiting review',exact=True)).to_be_visible()
     wait_saved();active(1)
+    expect(object_id).to_have_value('1')
     editor_control(editor(), '#clickMode').select_option('toggle')
     print('Direct review colors, accepted export, distribution and repeat-safe history passed',flush=True)
     # A deliberately rejected save must restore its target, not silently skip it.
@@ -728,6 +745,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert float(range_rows[0]['mean_diameter_nm'])==float(range_rows[0]['mean_diameter_um'])*1000
     width=page.get_by_role('spinbutton',name='Minimum reliable mean width (pixels)',exact=True)
     width.fill('100');width.press('Tab')
+    expect(page.get_by_text('Pending calibration or detection changes. Run Analysis to apply.',exact=True)).to_be_visible()
     page.get_by_role('button',name='Run Analysis',exact=True).click()
     open_expander(page, 'Analysis summary details')
     page.get_by_text('Some green approved masks are excluded from measurements.',exact=False).wait_for()
@@ -940,7 +958,12 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     click(332,160,inspect=True);wait_saved();active(4)
     assert editor().locator('#image').evaluate('()=>assets.labels[202*assets.width+310]')==5
     click(310,202)
-    editor().locator('#overlap-id').select_option('5');wait_saved();active(5)
+    overlap=editor().locator('#overlap-id')
+    expect(overlap).to_be_visible()
+    wait_saved();active(None)
+    expect(overlap).to_have_value('')
+    expect(overlap.locator('option')).to_have_text(['Choose a fiber','Fiber 5','Fiber 4'])
+    overlap.select_option('5');wait_saved();active(5)
     expect(editor().locator('#measurement')).to_contain_text('Fiber 5 · Length')
     assert preview_pixel(330,160)[3]==0
     editor_control(editor(), '#zoom').fill('400');active(5)

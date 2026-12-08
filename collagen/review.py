@@ -1,4 +1,5 @@
 """Manual/model decisions layered over immutable baseline segmentation and geometry."""
+from contextlib import nullcontext
 import json
 import uuid
 
@@ -113,7 +114,9 @@ def polygon_mask(points, shape):
 
 
 class ReviewSession:
-    def __init__(self, baseline, store, image_name, source_sha='', filters=None, render=True):
+    def __init__(self, baseline, store, image_name, source_sha='', filters=None, render=True, *, progress=None):
+        if progress:
+            progress.check()
         self.source_baseline = baseline
         self.image_key = image_identity(baseline.original)
         baseline = reopen_saved_closing(baseline, store, self.image_key, image_name)
@@ -128,28 +131,32 @@ class ReviewSession:
         slices = find_objects(baseline.labels)
         mask_signatures = {}
         for fiber_id in baseline.table.fiber_id:
+            if progress:
+                progress.check()
             ys, xs = slices[fiber_id - 1]
             bbox = (ys.start, xs.start, ys.stop, xs.stop)
             pixels = np.packbits((baseline.labels[ys, xs] == fiber_id).ravel()).tobytes()
             mask_signatures[int(fiber_id)] = fingerprint(bbox, pixels)
         self.analysis_key = fingerprint(self.image_key, parameters)
         if not store.has_analysis(self.analysis_key):
-            self.register(parameters, source_sha, slices)
+            self.register(parameters, source_sha, slices, progress=progress)
         if store.detected_mask_signatures(self.analysis_key) != mask_signatures:
             # Keep existing review keys for matching masks. A reprocessed mask
             # can have a recycled fiber ID even with the same detector settings.
             parameters['detected_mask_signature'] = fingerprint(mask_signatures)
             self.analysis_key = fingerprint(self.image_key, parameters)
             if not store.has_analysis(self.analysis_key):
-                self.register(parameters, source_sha, slices)
-        self.refresh()
+                self.register(parameters, source_sha, slices, progress=progress)
+        self.refresh(progress=progress)
 
-    def register(self, parameters, source_sha, slices):
+    def register(self, parameters, source_sha, slices, *, progress=None):
         b = self.baseline
         gray = normalize(b.original)
         calibration = b.parameters['calibration_um_per_px']
         objects = []
         for row in b.table.to_dict('records'):
+            if progress:
+                progress.check()
             fiber_id = int(row['fiber_id'])
             ys, xs = slices[fiber_id - 1]
             bbox = (ys.start, xs.start, ys.stop, xs.stop)
@@ -176,10 +183,12 @@ class ReviewSession:
             for obj, accepted in zip(objects, decisions):
                 obj.update(original_classification='accepted' if accepted else 'rejected',
                            original_model_id=active['model_id'])
+        if progress:
+            progress.check()
         self.store.register(self.analysis_key, self.image_key, self.image_name, source_sha,
                             b.original, parameters, objects)
 
-    def refresh(self):
+    def refresh(self, *, progress=None):
         # If another session changes the store while loading, don't issue actions
         # against a mixed snapshot; a later click will also check this revision.
         for _ in range(3):
@@ -202,7 +211,7 @@ class ReviewSession:
             self.model = self.store.active_model()
             if before == self.store.revision:
                 self.revision = before
-                self.result = self.build_result()
+                self.result = self.build_result(progress=progress)
                 return
         raise ValueError('The review is changing in another session. Refresh and try again.')
 
@@ -222,7 +231,7 @@ class ReviewSession:
             self.filters = filters
             self.result = self.build_result()
 
-    def build_result(self):
+    def build_result(self, *, progress=None):
         b = self.baseline
         calibration = b.parameters['calibration_um_per_px']
         decisions = (predict(self.model['payload'], [o['features'] for o in self.objects])
@@ -231,6 +240,8 @@ class ReviewSession:
         margin = b.parameters.get('boundary_margin_px', 0)
         boundary_enabled = b.parameters.get('exclude_boundary', True)
         for index, obj in enumerate(self.objects):
+            if progress:
+                progress.check()
             row = dict(obj['measurement'])
             row.update(self.detected_shape.get(obj['fiber_id'], {}))
             row.update(boundary_metadata(obj['bbox'], b.original.shape, margin, enabled=boundary_enabled))
@@ -284,6 +295,8 @@ class ReviewSession:
                            or '_segmentation_roots' in o['measurement']]
         overlaps = {}
         for obj in self.objects:
+            if progress:
+                progress.check()
             # An outline replaces only its own pixels in the review layer. The
             # intersected original is retained for audit and cannot double count.
             fid = obj['fiber_id']
@@ -341,15 +354,19 @@ class ReviewSession:
             if not manuals and current_evidence(b, settings):
                 self._verification_evidence = b.table.set_index('fiber_id')[list(VERIFICATION_FIELDS)].to_dict('index')
             else:
-                self._verification_evidence = verify_candidates(
-                    b.original, labels, table, centerlines, settings,
-                    bright=b.parameters['segmentation'].get('bright', False), overlaps=overlaps,
-                    base_labels=b.labels, outlines={fid: (bbox, mask) for fid, bbox, mask in manual_masks},
-                    corrected_paths=corrected_paths)
+                with progress.time_part('Original-image verification') if progress else nullcontext():
+                    self._verification_evidence = verify_candidates(
+                        b.original, labels, table, centerlines, settings,
+                        bright=b.parameters['segmentation'].get('bright', False), overlaps=overlaps,
+                        base_labels=b.labels, outlines={fid: (bbox, mask) for fid, bbox, mask in manual_masks},
+                        corrected_paths=corrected_paths, progress=progress)
             self._verification_key = verification_key
         table = with_evidence(table, self._verification_evidence)
+        if progress:
+            progress.image_layer(labels, 'labels', len(visible))
+            progress.begin('classify')
         if self.filters is not None:
-            table = apply_selection(table, self.filters)
+            table = apply_selection(table, self.filters, progress=progress)
         else:
             table['length_excluded'] = below_minimum_length(table.length_um.to_numpy(dtype=float),
                                                           self.minimum_length_um)
@@ -379,6 +396,8 @@ class ReviewSession:
             table.loc[ineligible, 'review_status'] = 'review_required'
             table.loc[ineligible & (table.manual_classification.ne('accepted') | excluded), 'classification'] = 'rejected'
             table.loc[ineligible, 'included_in_measurement_statistics'] = False
+        if progress:
+            progress.begin('prepare')
         table['review_state'] = review_states(table)
         table['review_approved'] = table.review_state.isin(('automatic_accepted', 'manual_accepted'))
         table['effective_classification'] = np.select(

@@ -1,13 +1,17 @@
 import hashlib
+from dataclasses import replace
 
 import pandas as pd
 import streamlit as st
 from skimage.color import label2rgb
 from collagen.preprocessing import normalize
 from collagen.loading import load_image
-from collagen.pipeline import analyze_pixels, calibrate_analysis, ensure_annotation
+from collagen.pipeline import ensure_annotation
+from collagen.analysis_job import AnalysisJob, PixelCache
+from collagen.analysis_ui import render_monitor
+from collagen.feedback import fingerprint
 from collagen.quality import counted_candidates
-from collagen.segmentation import SEGMENTATION_VERSION, ThresholdSegmenter
+from collagen.segmentation import SEGMENTATION_VERSION
 from collagen.exclusions import (MINIMUM_FIBER_LENGTH_NM, automatic_exclusion_rows,
                                  suggest_scale_bar_region, validate_regions)
 from collagen.export import (boundary_exclusion_log, csv_bytes, length_exclusion_log,
@@ -30,14 +34,9 @@ def load_preview(data, filename):
     return image, suggest_scale_bar_region(image)
 
 
-@st.cache_data(show_spinner=False, max_entries=2)
-def cached_pixels(data, filename, settings, segmentation_version):
-    """Cache full-resolution candidates using the detector version as part of the key."""
-    image, _ = load_preview(data, filename)
-    return analyze_pixels(image, filename, ThresholdSegmenter(**settings['segmentation']),
-                          settings['sigma'], settings['min_area'], settings['exclusion_px'],
-                          settings['exclusion_regions'], settings.get('boundary_margin_px', 0),
-                          exclude_boundary=settings.get('exclude_boundary', True))
+@st.cache_resource
+def pixel_cache():
+    return PixelCache()
 
 
 st.set_page_config(page_title='Collagen Fiber Analyzer', page_icon=str(asset_path('collagen.png')), layout='wide')
@@ -82,6 +81,31 @@ if st.session_state.get('request', {}).get('image_key') != image_key:
     st.session_state.pop('request', None)
     st.session_state.pop('archive', None)
     st.session_state.pop('fiber_details', None)
+job = st.session_state.get('analysis_job')
+if job is not None and job.request['image_key'] != image_key:
+    job.progress.request_cancel()
+if job is not None and job.progress.finished.is_set():
+    st.session_state.pop('analysis_job')
+    if job.request['image_key'] == image_key:
+        st.session_state['last_analysis_job'] = job
+        if job.progress.state == 'complete':
+            output = job.output
+            st.session_state['request'] = job.request
+            st.session_state['_baseline'] = output.baseline
+            st.session_state['_baseline_request'] = job.plan_key
+            st.session_state['_active_review'] = output.review
+            st.session_state.pop('archive', None)
+            st.session_state.pop('feedback_backup', None)
+            pixel_cache().put(job.pixel_key, output.pixels)
+            if st.session_state[STAGE_KEY] == DETECTION:
+                st.session_state['_open_stage'] = REVIEW
+                st.rerun()
+    job = None
+last_job = st.session_state.get('last_analysis_job')
+if last_job is not None and last_job.request['image_key'] != image_key:
+    st.session_state.pop('last_analysis_job')
+    last_job = None
+
 defaults = VerificationSettings()
 morphology_defaults = {**MORPHOLOGY_DEFAULTS, 'exclude_boundary': True,
                        'minimum_length_nm': MINIMUM_FIBER_LENGTH_NM,
@@ -122,7 +146,12 @@ with st.sidebar:
             st.image(normalize(image[y0:y1, x0:x1]), caption='Proposed exclusion region')
     else:
         scale_review = 'no_proposal'
-    submitted = st.button('Run Analysis', type='primary', width='stretch', key='run-analysis')
+    visualization = st.checkbox('Live Analysis Visualization', value=True, key='live-analysis-visualization',
+                                help='Show a read-only preview of structures as the analysis produces them.')
+    refresh_ms = st.select_slider('Visualization refresh (ms)', [250, 400, 500], value=400,
+                                  key='live-analysis-interval', disabled=not visualization)
+    submitted = st.button('Run Analysis', type='primary', width='stretch', key='run-analysis',
+                          disabled=job is not None)
     st.button('Restore Defaults', key='restore-defaults', on_click=st.session_state.update,
               args=({**morphology_defaults, **verification_defaults, **detector_defaults},))
     settings_status = st.empty()
@@ -147,7 +176,7 @@ with st.sidebar:
             st.button('Reset verification defaults', on_click=st.session_state.update,
                       args=(verification_defaults,))
             has_analysis = image is not None and st.session_state.get('request', {}).get('image_key') == image_key
-            reevaluate_verification = st.button('Reevaluate fiber verification', disabled=not has_analysis)
+            reevaluate_verification = st.button('Reevaluate fiber verification', disabled=not has_analysis or job is not None)
             verification_values = dict(
                 preset=verification_preset,
                 polarity=st.selectbox('Expected contrast polarity', ['auto', 'dark', 'bright'],
@@ -242,59 +271,86 @@ except ValueError as error:
     settings_error = str(error)
 
 applied = st.session_state.get('request')
-if submitted and draft is not None:
-    if applied != draft:
-        st.session_state.pop('archive', None)
-    st.session_state['request'] = draft
-    applied = draft
-    if st.session_state[STAGE_KEY] != REVIEW:
-        st.session_state['_open_stage'] = REVIEW
-        st.rerun()
-if submitted and settings_error:
-    settings_status.error(settings_error)
+operating_error = None
+requested = draft if submitted and draft is not None else applied
+filters = None
+if requested is not None and image is not None and requested['image_key'] == image_key:
+    try:
+        if minimum_length_nm is None:
+            raise ValueError('Enter a nonnegative minimum fiber length in nm.')
+        settings = {**requested['settings'], 'exclude_boundary': exclude_boundary}
+        verification = VerificationSettings(**verification_values)
+        selection = {**requested.get('selection_filters', {}), **shape_settings,
+                     'min_length_um': minimum_length_nm / 1000, 'verification': verification,
+                     'max_diameter_cv_pct': diameter_cv}
+        filters = SelectionFilters(**selection)
+        pixel_key = fingerprint(image_key, settings, SEGMENTATION_VERSION)
+        plan_key = fingerprint(pixel_key, requested['calibration'], requested['scale_bar_review'],
+                               verification.parameters(), VERIFICATION_VERSION)
+        explicit = (submitted and draft is not None) or reevaluate_verification
+        new_baseline = st.session_state.get('_baseline_request') != plan_key
+        blocked = last_job is not None and last_job.plan_key == plan_key and last_job.progress.state != 'complete'
+        if job is None and (reevaluate_verification or new_baseline and (explicit or not blocked)):
+            job = AnalysisJob(image, upload.name, image_key.split(':', 1)[0], requested, plan_key, pixel_key,
+                              settings, filters, cached_pixels=pixel_cache().get(pixel_key))
+            st.session_state['analysis_job'] = job
+            job.thread.start()
+            if st.session_state[STAGE_KEY] != DETECTION:
+                st.session_state['_open_stage'] = DETECTION
+                st.rerun()
+        elif job is None and submitted and draft is not None:
+            if applied != draft:
+                st.session_state.pop('archive', None)
+            st.session_state['request'] = applied = draft
+            if st.session_state[STAGE_KEY] != REVIEW:
+                st.session_state['_open_stage'] = REVIEW
+                st.rerun()
+    except (ValueError, TypeError) as error:
+        operating_error = str(error)
+if operating_error or (submitted and settings_error):
+    settings_status.error(operating_error or settings_error)
+elif job is not None:
+    settings_status.caption('Analysis is running with the settings captured at launch.')
 elif applied and draft != applied:
     settings_status.warning('Pending calibration or detection changes. Run Analysis to apply.')
 else:
     settings_status.caption('Length, shape and verification filters update the current analysis. Run Analysis applies calibration and advanced detection settings.')
+
+display_job = job or last_job
 with detection_status:
+    if display_job is not None:
+        render_monitor(display_job, visualization=visualization, refresh_ms=refresh_ms, active=job is not None)
+    elif not applied:
+        st.info('Open a microscope image, enter its calibration, then select Run Analysis in Analysis settings.')
     if applied:
-        st.caption('Applied settings are listed below. Use Analysis settings to make changes.')
         with st.expander('Applied detection settings'):
             st.json({**applied['settings'], 'calibration_um_per_px': applied['calibration'],
                      'selection_filters': applied['selection_filters']}, expanded=1)
-        if draft != applied:
+        if draft != applied and job is None:
             st.info('Calibration or detection settings have pending edits. Select Run Analysis to apply them.')
-    else:
-        st.info('Open a microscope image, enter its calibration, then select Run Analysis in Analysis settings.')
 
-request = st.session_state.get('request')
-if request is not None and image is not None and request['image_key'] == image_key:
+request = applied
+if job is not None:
+    # Retain open sections while review controls are unmounted.
+    for key in ('review-summary-open', 'review-object-open'):
+        if key in st.session_state:
+            st.session_state[key] = st.session_state[key]
+    with review_stage:
+        st.info('Analysis is running. Follow its progress in Fiber Detection. Review and edits resume after the run.')
+    with results_stage:
+        st.info('Measurement exports are available after analysis finishes.')
+elif request is not None and image is not None and request['image_key'] == image_key and filters is not None:
     try:
-        settings = {**request['settings'], 'exclude_boundary': exclude_boundary}
-        verification = VerificationSettings(**verification_values)
-        baseline_request = dict(image_key=image_key, calibration=request['calibration'], settings=settings,
-                                verification_version=VERIFICATION_VERSION, segmentation_version=SEGMENTATION_VERSION)
-        if st.session_state.get('_baseline_request') != baseline_request or reevaluate_verification:
-            st.session_state.pop('archive', None)
-            st.session_state.pop('feedback_backup', None)
-            with st.spinner('Analyzing image…'):
-                pixels = cached_pixels(data, upload.name, settings, SEGMENTATION_VERSION)
-                st.session_state['_baseline'] = calibrate_analysis(pixels, request['calibration'],
-                                                                   render=False, verification=verification)
-                st.session_state['_baseline_request'] = baseline_request
         result = st.session_state['_baseline']
-        result.parameters.update(source_sha256=hashlib.sha256(data).hexdigest(),
-                                 calibration_source='entered by operator for this original image',
-                                 scale_bar_review=request['scale_bar_review'])
-        if minimum_length_nm is None:
-            raise ValueError('Enter a nonnegative minimum fiber length in nm.')
-        selection = {**request.get('selection_filters', {}), **shape_settings,
-                     'min_length_um': minimum_length_nm / 1000, 'verification': verification,
-                     'max_diameter_cv_pct': diameter_cv}
-        filters = SelectionFilters(**selection)
+        if last_job is not None and last_job.progress.state != 'complete':
+            # Continue displaying the completed analysis with its original
+            # verification policy when a replacement run fails or is canceled.
+            filters = replace(filters, verification=VerificationSettings(**result.parameters['verification_settings']))
         if filters.research_range_enabled and filters.min_diameter_nm / (request['calibration']*1000) < filters.min_width_px:
             st.warning('Part of the selected diameter range is below your configured reliable mean width in pixels. These dimensions may be unresolved; a range filter cannot establish measurement accuracy.')
         with review_stage:
+            if last_job is not None and last_job.progress.state == 'complete':
+                st.caption(f"Analysis completed in {last_job.progress.snapshot()['elapsed']:.1f} s.")
             result = reviewed_results(result, upload.name, hashlib.sha256(data).hexdigest(), filters=filters,
                                       hide_auto_exclusions=hide_auto_exclusions)
         with detection:
@@ -375,7 +431,7 @@ if request is not None and image is not None and request['image_key'] == image_k
         st.session_state.pop('archive', None)
         st.error(str(error))
 
-if request is None:
+if request is None and job is None:
     with review_stage:
         st.info('Run an analysis to start reviewing fibers.')
     with results_stage:

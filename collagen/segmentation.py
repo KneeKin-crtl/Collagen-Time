@@ -28,7 +28,7 @@ class ThresholdSegmenter:
     def __call__(self, image):
         return self.apply_morphology(self.threshold_mask(image))
 
-    def threshold_mask(self, image):
+    def threshold_mask(self, image, *, progress=None):
         if self.method not in {"otsu", "manual", "local", "hysteresis"}:
             raise ValueError("Unknown threshold method.")
         if not 0 <= self.threshold <= 1:
@@ -52,6 +52,8 @@ class ThresholdSegmenter:
             if span<=np.finfo(float).eps*max(1.,float(np.ptp(image))):
                 return np.zeros(image.shape,dtype=bool)
             working=(working-working.min())/span
+        if progress and self.background_sigma_px:
+            progress.begin('threshold')
         if self.method=='hysteresis':
             signal=working if self.bright else 1-working
             mask=filters.apply_hysteresis_threshold(signal,self.low_threshold,self.high_threshold)

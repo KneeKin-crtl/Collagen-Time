@@ -30,6 +30,13 @@ def request_review_selection(selected_key, request_key):
                                        fiber_id=st.session_state.get(selected_key))
 
 
+def choose_review_object(widget_key, selected_key, request_key):
+    selected = st.session_state.get(widget_key)
+    if selected != st.session_state.get(selected_key):
+        st.session_state[selected_key] = selected
+        request_review_selection(selected_key, request_key)
+
+
 def visible_review_objects(table, view_mode, guided=False):
     return [obj for obj in editor_objects(table)
             if not obj['locked_exclusion'] and (not guided or obj['guided_eligible'])
@@ -38,10 +45,12 @@ def visible_review_objects(table, view_mode, guided=False):
                  or (view_mode == 'review' and obj['needs_review']))]
 
 
-def next_review_object(table, selected=None, view_mode='all'):
+def next_review_object(table, selected=None, view_mode='all', *, hidden_states=(), hide_auto_exclusions=False):
     """Choose an unreviewed visible cursor target without changing decisions."""
     ids = sorted(obj['fiber_id'] for obj in visible_review_objects(table, view_mode, guided=True)
-                 if obj['fiber_id'] != selected and obj['manual'] is None)
+                 if obj['fiber_id'] != selected and obj['manual'] is None
+                 and obj['review_state'] not in hidden_states
+                 and not (hide_auto_exclusions and obj['morphology_excluded']))
     return next((fiber_id for fiber_id in ids if selected is not None and fiber_id > selected),
                 ids[0] if ids else None)
 
@@ -192,7 +201,8 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                              client_key=st.session_state[client_key], policy_key=policy_key,
                              geometry_key=str(review._mask_signature),
                              hide_auto_exclusions=hide_auto_exclusions,
-                             selection_request=st.session_state.get(selection_key),
+                             selection_request={**st.session_state.get(selection_key, {}),
+                                                'fiber_id': st.session_state.get(selected_key)},
                              **reference_payload(review),
                              ack_token=st.session_state.get(ack_key),
                              ack_fiber_id=st.session_state.get('review-object-' + key),
@@ -254,6 +264,17 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                     selected = int(versions.fiber_id.iloc[0]) if not versions.empty else root
                 st.session_state[selected_key] = selected
                 st.session_state[branch_key] = (review.context, review.correction_preview(selected))
+            elif selected and action in ('undo', 'redo') and event.get('guided') is True:
+                # Restore the guided cursor in the same reply as the history
+                # change, even if a verification run remounts the editor next.
+                review.refresh()
+                hidden = event.get('hidden_states', [])
+                view = event.get('view_mode')
+                st.session_state[selected_key] = next_review_object(
+                    review.result.table, view_mode=view if view in ('all', 'hide_auto', 'review') else 'all',
+                    hidden_states=hidden if isinstance(hidden, list) else (),
+                    hide_auto_exclusions=hide_auto_exclusions)
+                request_review_selection(selected_key, selection_key)
             if event.get('action') in ('toggle', 'accept', 'reject', 'outline'):
                 target = event.get('next_fiber_id') if 'next_fiber_id' in event else int(selected)
                 if target is not None and (isinstance(target, bool) or not isinstance(target, int)
@@ -286,7 +307,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
             st.session_state[notice_key] = dict(level='warning', text=str(error))
         st.rerun()
 
-    with st.expander('Analysis summary details'):
+    with st.expander('Analysis summary details', key='review-summary-open', on_change='rerun'):
         st.json(result.summary)
         st.caption(f"Automatically excluded below minimum fiber length: {result.summary['length_excluded_count']}")
         st.caption(f"Automatically excluded by morphology: {result.summary['morphology_excluded_count']}")
@@ -300,12 +321,17 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
         if result.summary['accepted_pending_measurement_count']:
             st.warning('Some accepted objects cannot provide reliable complete measurements. Their original QC flags are retained. Outline a separated individual fiber if appropriate; accepting a merged or truncated object does not reconstruct its missing centerline.')
 
-    with st.expander('Review by object ID and save confirmations', expanded=False):
+    with st.expander('Review by object ID and save confirmations', key='review-object-open', on_change='rerun'):
         st.caption('Left-click the analysis image to accept and right-click to reject. Shift-click or use Object ID to inspect before deciding. A/R classifies the selected fiber, N advances, Ctrl+Z undoes and Ctrl+Y redoes.')
         if st.session_state.get(selected_key) is not None and st.session_state.get(selected_key) not in ids:
             st.session_state[selected_key] = None
-        selected = st.selectbox('Object ID', ids, index=None, key=selected_key, disabled=not ids,
-                                on_change=request_review_selection, args=(selected_key, selection_key))
+        selected = st.session_state.get(selected_key)
+        # Keep the cursor independent of Streamlit widget rehydration. A fresh
+        # selector after a background run starts at the current saved cursor.
+        widget_key = f'{selected_key}-control-{selected}'
+        selected = st.selectbox('Object ID', ids, index=ids.index(selected) if selected is not None else None,
+                                key=widget_key, disabled=not ids, on_change=choose_review_object,
+                                args=(widget_key, selected_key, selection_key))
         st.caption('Use these buttons to confirm an already correct decision as a reviewed training/evaluation example. A click toggle also saves a reviewed example. Each object is one detected mask; connected fibers may share a mask until individually outlined.')
         st.caption('A blue outline marks the selected mask. Guided review advances to the next unreviewed object after a toolbar or keyboard decision. A direct mouse decision keeps the clicked mask selected.')
         if selected is not None:
