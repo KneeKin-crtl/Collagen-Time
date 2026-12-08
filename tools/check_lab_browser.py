@@ -10,7 +10,7 @@ from pathlib import Path
 import time
 from urllib.parse import urlparse
 
-from playwright.sync_api import expect
+from playwright.sync_api import TimeoutError as BrowserTimeout, expect
 
 import check_feedback_browser as checks
 
@@ -211,9 +211,11 @@ def interactions(browser,url,root,output,network_latency_ms=0):
             # Streamlit automatically collapses the sidebar at this breakpoint.
             # Wait for that animation before deciding if a manual close is needed.
             collapse=page.locator('[data-testid="stSidebarCollapseButton"] button')
-            page.wait_for_timeout(350)
             if collapse.is_visible():
-                collapse.click()
+                try:
+                    collapse.click(timeout=1800)
+                except BrowserTimeout:
+                    expect(collapse).to_be_hidden()
         frame.locator('.results-grid').scroll_into_view_if_needed()
         deadline=time.monotonic()+10
         while True:

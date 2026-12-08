@@ -52,6 +52,7 @@ input { color: var(--lab-text); }
   border-color: var(--lab-accent); color: var(--lab-accent); background: #F3F9F5;
 }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--lab-accent); outline-offset: 2px; }
+[role="tooltip"] { pointer-events: none !important; }
 [data-testid="stAlert"] { border-radius: 7px; border: 1px solid var(--lab-border); padding: 9px 12px; }
 [data-testid="stAlert"] p { font-size: 13px; }
 [data-testid="stAlertContainer"] { gap: 8px; }

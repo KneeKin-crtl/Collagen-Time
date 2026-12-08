@@ -39,6 +39,7 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     canvas=frame.locator('#image');canvas.wait_for(state='visible',timeout=120000)
     module.expect(canvas).to_have_attribute('data-editor-ready','true',timeout=120000)
     module.editor_control(frame, '#clickMode').select_option('toggle')
+    module.close_editor_options(frame)
     # Wait for actual image commit, rather than the empty canvas element.
     canvas.evaluate('''async c=>{while(c.width!==4096 || document.getElementById('toggle').disabled)
       await new Promise(r=>setTimeout(r,50));}''')

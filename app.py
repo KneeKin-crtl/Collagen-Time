@@ -124,11 +124,10 @@ with st.sidebar:
         scale_review = 'no_proposal'
     submitted = st.button('Run Analysis', type='primary', width='stretch', key='run-analysis')
     st.button('Restore Defaults', key='restore-defaults', on_click=st.session_state.update,
-              args=({**morphology_defaults, **verification_defaults, **detector_defaults},),
-              help='Reset processing options. The verified image calibration and region review are retained.')
+              args=({**morphology_defaults, **verification_defaults, **detector_defaults},))
     settings_status = st.empty()
-    if mode == 'Basic':
-        st.html('<style>.st-key-advanced-settings { display: none !important; }</style>')
+    st.html('<style>.st-key-advanced-settings { display: none !important; }</style>'
+            if mode == 'Basic' else '<style></style>')
     with st.container(key='advanced-settings'):
         with st.expander('Fiber Morphology and Exclusion Criteria'):
             st.button('Reset morphology defaults', on_click=st.session_state.update, args=(morphology_defaults,))

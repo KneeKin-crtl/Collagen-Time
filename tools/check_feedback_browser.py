@@ -701,7 +701,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     page.get_by_role('button',name='Run Analysis',exact=True).click()
     wait_saved()
     enable_legacy_layers(editor())
-    wait_color(50,35,False)
+    assert color(50,35)==artifact_gray
     assert_ids([])
     # A research range suggestion stays available for an explicit free-form override.
     active(None)
