@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import json
 from numbers import Integral, Real
@@ -54,7 +55,7 @@ class PixelAnalysis:
 
 
 def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=20,
-                   exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0, *, exclude_boundary=True):
+                   exclusion_px=2.0, exclusion_regions=(), boundary_margin_px=0, *, exclude_boundary=True, progress=None):
     if not isinstance(exclude_boundary, bool):
         raise ValueError('Boundary exclusion must be true or false.')
     if min_area < 1:
@@ -67,12 +68,26 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
     boundary_margin_px = int(boundary_margin_px)
     regions_to_exclude = validate_regions(exclusion_regions, image.shape)
     segmenter = segmenter or ThresholdSegmenter()
+    if progress:
+        progress.begin("preprocess")
     gray = preprocess(image, sigma)
     restored_boundary_pixels = 0
     # Remember complete boundary components from before opening/closing.
     # Opening can erase a narrow connection to the edge or split the candidate.
-    raw = segmenter.threshold_mask(gray) if isinstance(segmenter, ThresholdSegmenter) else None
-    mask = segmenter.apply_morphology(raw) if raw is not None else np.asarray(segmenter(gray))
+    if isinstance(segmenter, ThresholdSegmenter):
+        if progress:
+            progress.begin('background' if segmenter.background_sigma_px else 'threshold')
+        raw = segmenter.threshold_mask(gray, **({'progress': progress} if progress else {}))
+        if progress:
+            progress.image_layer(raw, 'mask')
+            if segmenter.opening_radius or segmenter.closing_radius:
+                progress.begin('cleanup')
+        mask = segmenter.apply_morphology(raw)
+    else:
+        raw = None
+        if progress:
+            progress.begin('threshold')
+        mask = np.asarray(segmenter(gray))
     if raw is not None and exclude_boundary and (segmenter.opening_radius or segmenter.closing_radius):
         strip = boundary_margin_px + 1
         raw_labels, _ = detect(raw)
@@ -83,9 +98,16 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
         mask |= protected
     if mask.shape != gray.shape or mask.dtype != bool:
         raise ValueError("Segmenter must return a boolean mask at original resolution.")
+    if progress:
+        progress.begin('detect')
     labels, regions = detect(mask)
+    if progress:
+        progress.image_layer(labels, 'labels', len(regions))
+        progress.begin('geometry')
     rows, objects, centerlines, diameter_points = [], [], {}, {}
-    for region in regions:
+    for index, region in enumerate(regions):
+        if progress:
+            progress.candidate(region.label, index, len(regions))
         component = region.image
         y0, x0, y1, x1 = region.bbox
         threshold_pixels = int(np.count_nonzero(component & raw[y0:y1, x0:x1])) if raw is not None else None
@@ -98,7 +120,7 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
             flags = ['border_truncated' if boundary['border_touch'] else 'within_boundary_margin']
             status = 'review_required'
         else:
-            m = measure(component, 1.0, exclusion_px)
+            m = measure(component, 1.0, exclusion_px, **({"progress": progress} if progress else {}))
             flags, status = classify(m, False, region.area, min_area)
             if boundary['border_touch']:
                 flags.append('boundary_contact_included_by_policy')
@@ -120,11 +142,17 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
         objects.append((region.label, component if excluded else m['skeleton'],
                         region.centroid, status == 'accepted', (y0, x0)))
         if excluded:
+            if progress:
+                progress.candidate(region.label, index+1, len(regions))
             continue
         # Retain existing geometry for display; never recover centerlines from
         # a rendered image, where text could obscure or resemble skeleton pixels.
         centerlines[int(region.label)] = np.argwhere(m['skeleton']).astype(np.int32) + np.asarray((y0,x0),np.int32)
         diameter_points[int(region.label)] = m["diameter_points"] + (y0, x0)
+        if progress:
+            progress.candidate(region.label, index+1, len(regions), traced=(
+                centerlines[int(region.label)], tuple((y+y0, x+x0) for y, x in m['endpoints']),
+                diameter_points[int(region.label)], m['length_um'], m['mean_diameter_um'], 'px'))
     parameters = {
         'segmentation': segmentation_parameters(segmenter),
         'boundary_margin_px': boundary_margin_px,
@@ -138,13 +166,15 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
                          pd.DataFrame(rows, columns=PIXEL_COLUMNS), parameters, centerlines, diameter_points)
 
 
-def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMUM_FIBER_LENGTH_NM, verification=None):
+def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMUM_FIBER_LENGTH_NM, verification=None, progress=None):
     """Calibrate lengths and apply eligibility checks to retained geometry."""
     if calibration is None or not np.isfinite(calibration) or calibration <= 0:
         raise ValueError('Enter a verified, finite, positive calibration in µm/pixel.')
     if (isinstance(min_length_nm, bool) or not isinstance(min_length_nm, Real)
             or not np.isfinite(min_length_nm) or min_length_nm < 0):
         raise ValueError('Minimum fiber length must be finite and nonnegative in nm.')
+    if progress:
+        progress.begin("screen")
     table = pixels.table.copy()
     for name in DISTANCE_FIELDS:
         table[name + '_um'] = table.pop(name + '_px') * calibration
@@ -153,13 +183,22 @@ def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMU
     table['baseline_review_status'] = table.review_status
     table['length_excluded'] = below_minimum_length(table.length_um.to_numpy(dtype=float),
                                                     min_length_nm / 1000)
-    table['morphology_reason'] = [';'.join(exclusion_reasons(row, DEFAULTS)) if not row['boundary_excluded'] else ''
-                                  for row in table.to_dict('records')]
+    reasons = []
+    for row in table.to_dict('records'):
+        if progress:
+            progress.check()
+        reasons.append(';'.join(exclusion_reasons(row, DEFAULTS)) if not row['boundary_excluded'] else '')
+    table['morphology_reason'] = reasons
     table['morphology_excluded'] = table.morphology_reason.ne('')
     verification = verification if verification is not None else VerificationSettings()
     centerlines = getattr(pixels, 'centerlines', {})
-    evidence = verify_candidates(pixels.original, pixels.labels, table, centerlines, verification,
-                                 bright=pixels.parameters['segmentation'].get('bright', False))
+    with progress.time_part('Original-image verification') if progress else nullcontext():
+        evidence = verify_candidates(pixels.original, pixels.labels, table, centerlines, verification,
+                                     bright=pixels.parameters['segmentation'].get('bright', False),
+                                     progress=progress, track_stages=True,
+                                     diameter_points=getattr(pixels, 'diameter_points', {}))
+    if progress:
+        progress.begin('baseline')
     table = with_evidence(table, evidence)
     gates = [verification_gate(row) for row in table.to_dict('records')]
     table['verification_gate_status'] = [gate[0] for gate in gates]

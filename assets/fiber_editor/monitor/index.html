@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {
+  color-scheme: light;
+  --lab-background: #f7f8f6;
+  --lab-text: #334155;
+  --lab-accent: #168566;
+  --lab-border: #e2e8e5;
+  --lab-font: "Segoe UI", system-ui, sans-serif;
+}
+body { margin: 0; background: var(--lab-background); color: var(--lab-text); font: 13px var(--lab-font); }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 9px 14px; padding: 9px; }
+input { vertical-align: middle; accent-color: var(--lab-accent); }
+#viewport { overflow: auto; height: 355px; position: relative; border: 1px solid var(--lab-border); border-radius: 7px; background: #e6eae7; }
+canvas { display: block; cursor: grab; touch-action: none; }
+canvas:active { cursor: grabbing; }
+#caption { margin: 7px 0; min-height: 1em; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; }
+.legend span::before { content: "● "; color: var(--swatch); }
+</style>
+</head>
+<body>
+<div class="controls" role="group" aria-label="Live visualization controls">
+  <label>Image view
+    <select id="view" aria-label="Image view"><option value="overlay">Analysis overlay</option><option value="original">Original image</option></select>
+  </label>
+  <label>Overlay opacity <input id="opacity" type="range" min="0" max="100" value="62"></label>
+  <label>Zoom <input id="zoom" type="range" min="100" max="800" value="100" step="25"></label>
+  <button id="fit">Fit image</button>
+  <label><input id="masks" type="checkbox" checked> Masks</label>
+  <label><input id="trace" type="checkbox" checked> Centerline</label>
+  <label><input id="ends" type="checkbox" checked> Endpoints</label>
+  <label><input id="samples" type="checkbox"> Diameter samples</label>
+</div>
+<div id="viewport" tabindex="0" aria-label="Pannable microscope image"><canvas id="image" aria-label="Microscope image and live detection preview"></canvas></div>
+<div class="legend" aria-label="Live visualization legend">
+  <span style="--swatch:#14b9df">Active</span><span style="--swatch:#9aa4a8">Awaiting classification</span>
+  <span style="--swatch:#53b491">Automatically accepted</span><span style="--swatch:#b08021">Needs review</span>
+  <span style="--swatch:#a35454">Excluded</span>
+</div>
+<div id="caption" role="status"></div>
+<script src="monitor.js"></script>
+</body>
+</html>

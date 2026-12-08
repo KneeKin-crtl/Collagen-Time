@@ -63,7 +63,7 @@ def _below(value, threshold):
     return value < threshold and not np.isclose(value, threshold, rtol=1e-12, atol=0.)
 
 
-def apply_selection(table, filters):
+def apply_selection(table, filters, *, progress=None):
     """Keep every row and every raw measurement, adding auditable eligibility.
 
     Width reliability uses the *mean retained distance-transform diameter* in
@@ -80,7 +80,9 @@ def apply_selection(table, filters):
     settings = filters.parameters()
     payload = json.dumps(settings, sort_keys=True, allow_nan=False)
     extra = []
-    for row in result.to_dict('records'):
+    for index, row in enumerate(result.to_dict('records')):
+        if progress:
+            progress.candidate(row['fiber_id'], index, len(result))
         calibration = row.get('calibration_um_per_px')
         if not isinstance(calibration, Real) or not np.isfinite(calibration) or calibration <= 0:
             raise ValueError('Selection requires a verified positive µm/pixel calibration.')
@@ -212,6 +214,13 @@ def apply_selection(table, filters):
                           included_in_measurement_statistics=accepted,
                           measurement_status='unavailable' if not finite else 'partial_or_flagged'
                           if hard or row.get('border_touch', False) else 'measurable'))
+        if progress and row.get('visible_in_overlay', True):
+            state = ('accepted' if accepted and manual is None else
+                     'review' if extra[-1]['requires_manual_review'] else
+                     'excluded' if not accepted and (boundary or verification_excluded or automatic_decision == 'rejected'
+                                                     or manual == 'rejected') else 'waiting')
+            progress.classification(row['fiber_id'], state)
+
     boolean = ('morphology_excluded', 'morphology_override_available', 'requires_manual_review',
                'included_in_measurement_statistics', 'verification_excluded', 'verification_reviewable',
                'verification_pending', 'manual_accept_eligible')
@@ -225,7 +234,7 @@ def apply_selection(table, filters):
     return result
 
 
-def select_baseline(baseline, filters):
+def select_baseline(baseline, filters, *, progress=None):
     """Apply the same selection gates when persistent review is unavailable."""
     table=baseline.table.copy()
     geometry_status = table.get('baseline_review_status', table.review_status)
@@ -239,7 +248,7 @@ def select_baseline(baseline, filters):
                                      bright=baseline.parameters['segmentation'].get('bright', False),
                                      corrected_paths=getattr(baseline, 'corrected_paths', {}))
         table = with_evidence(table, evidence)
-    table=apply_selection(table,filters)
+    table=apply_selection(table,filters,progress=progress)
     selected=table[table.included_in_measurement_statistics]
     summary={**baseline.summary,'accepted_count':len(selected),'accepted_measurement_count':len(selected),
              'accepted_isolated_count':int((~selected.border_touch.astype(bool)).sum()),

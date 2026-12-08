@@ -68,10 +68,10 @@ def quantitative_summary(measurable):
             for cell, title, value in zip(metrics, ('Mean', 'Median', 'Sample SD'),
                                           (values.mean(), values.median(), values.std())):
                 cell.metric(title, f'{value:.4g}' if pd.notna(value) else '—')
-            counts, edges = np.histogram(values, bins=min(16, max(1, int(np.sqrt(len(values))))))
             if values.min() == values.max():
-                labels = [f'{values.iloc[0]:.5g}']
+                counts, labels = [len(values)], [f'{values.iloc[0]:.5g}']
             else:
+                counts, edges = np.histogram(values, bins=min(16, max(1, int(np.sqrt(len(values))))))
                 labels = [f'{index + 1}. {left:.5g}–{right:.5g}'
                           for index, (left, right) in enumerate(zip(edges[:-1], edges[1:]))]
             st.bar_chart(pd.DataFrame({'Range (µm)': labels, 'Fibers': counts}), x='Range (µm)',

@@ -41,6 +41,8 @@ rectangles, calibration and (in the UI) input hash and operator review choice.
 Empty/corrupt image inputs produce validation errors rather than decoder tracebacks.
 
 ## Workflow and interpretation
+
+See [live analysis and progress](docs/live-analysis.md) for the processing dashboard, preview controls, cancellation, and performance diagnostics.
 For splits, merges, and mask brushes, see the [fiber segmentation editing guide](docs/segmentation-editing.md).
 
 Choose bright or dark fibers, Otsu/manual/local thresholding, optional Gaussian smoothing, and optional opening/closing radii in pixels. Defaults disable morphology to avoid introducing merges. Inspect the mask for missed fibers and merged objects before interpreting measurements. Intensity normalization is global min/max and color images are converted to luminance; stain-specific color separation is not included.

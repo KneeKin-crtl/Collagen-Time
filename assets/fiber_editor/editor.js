@@ -725,7 +725,7 @@ $('shortcuts').onchange=e=>{state.shortcuts=e.target.checked;};
 $('return-review').onclick=()=>setMode('review');
 $('diagnostics').onchange=e=>{
   state.diagnostics=e.target.checked;
-  if(state.diagnostics)$('diagnostic-panel').open=true;
+  if(state.diagnostics)$('diagnostic-panel').open=state.technicalDetailsOpen=true;
   updateMetadata();
   $('click-log').textContent=JSON.stringify(state.trace||[],null,2);height();
 };
@@ -755,6 +755,7 @@ $('showOverlay').onchange=e=>{
   state.showOverlay=e.target.checked;paintRect([0,0,canvas.width,canvas.height]);updateMetadata();
 };
 $('diagnostic-panel').ontoggle=()=>{
+  if(state)state.technicalDetailsOpen=$('diagnostic-panel').open;
   if(ready && $('diagnostic-panel').open)showDiagnostics(objects.get(state.inspected??state.selected));
   height();
 };
@@ -1157,7 +1158,9 @@ window.addEventListener('message',async event=>{
     $('image-grid').dataset.view=state.imageMode;
     styleSplit();
     $('guided').checked=state.guided;
-    $('diagnostics').checked=!!state.diagnostics;$('click-log').textContent=JSON.stringify(state.trace||[],null,2);
+    $('diagnostics').checked=!!state.diagnostics;
+    $('diagnostic-panel').open=!!state.technicalDetailsOpen;
+    $('click-log').textContent=JSON.stringify(state.trace||[],null,2);
     $('original-note').textContent=data.original_note||'';$('original-note').hidden=!data.original_note;
     for(const swatch of document.querySelectorAll('[data-review-color]'))
       swatch.style.setProperty('--swatch',`rgb(${data.review_colors[swatch.dataset.reviewColor].join(',')})`);

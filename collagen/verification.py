@@ -1,4 +1,5 @@
 """Original-pixel evidence for detected traces. Measurements and masks are read-only."""
+import json
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from numbers import Real
@@ -415,7 +416,8 @@ def _trace_inside_mask(points, source, outline, fiber_id):
 
 
 def verify_candidates(original, labels, table, centerlines, settings, *, bright=False,
-                      overlaps=None, base_labels=None, outlines=None, corrected_paths=None):
+                      overlaps=None, base_labels=None, outlines=None, corrected_paths=None,
+                      progress=None, track_stages=False, diameter_points=None):
     """Map candidate IDs to exportable evidence on original image coordinates.
 
     Existing labels are disjoint. Explicit overlapping outlines can also pass
@@ -430,6 +432,9 @@ def verify_candidates(original, labels, table, centerlines, settings, *, bright=
                     verification_preset=settings.preset)
     if not settings.enabled or table.empty:
         return {int(fiber_id): defaults.copy() for fiber_id in table.fiber_id}
+    if progress and track_stages:
+        progress.begin('verify')
+    diameter_points = diameter_points or {}
     sign = 1 if polarity == 'bright' else -1
     image = _luminance(original)
     ridge = _ridge_sampler(image, sign)
@@ -438,8 +443,18 @@ def verify_candidates(original, labels, table, centerlines, settings, *, bright=
     source = labels if base_labels is None else base_labels
     outlines = outlines or {}
     corrected_paths = corrected_paths or {}
-    for row in table.to_dict('records'):
+    for index, row in enumerate(table.to_dict('records')):
         fiber_id = int(row['fiber_id'])
+        if progress:
+            if track_stages:
+                points = centerlines.get(fiber_id)
+                ends = json.loads(row['endpoints']) if points is not None else []
+                progress.candidate(fiber_id, index, len(table), traced=(
+                    points, tuple((y, x) for x, y in ends), diameter_points.get(fiber_id),
+                    row['length_um'], row['mean_diameter_um'], 'µm'))
+            else:
+                progress.check()
+
         results[fiber_id] = result = defaults.copy()
         paths = corrected_paths.get(fiber_id)
         centerline = ((paths[0] if len(paths) == 1 and np.isfinite(row['length_um']) else None)
@@ -473,8 +488,15 @@ def verify_candidates(original, labels, table, centerlines, settings, *, bright=
         return results
     ranked = sorted(profiles, key=lambda fid: (-profiles[fid].strength, -profiles[fid].evidence,
                                                 -len(centerlines[fid]), fid))
+    if progress and track_stages:
+        progress.begin('neighbors')
     anchors = {}
-    for fiber_id in ranked:
+    for index, fiber_id in enumerate(ranked):
+        if progress:
+            if track_stages:
+                progress.candidate(fiber_id, index, len(ranked))
+            else:
+                progress.check()
         profile, result = profiles[fiber_id], results[fiber_id]
         neighbors = profile.neighbors | set(overlaps.get(fiber_id, ()))
         if settings.exclude_halos and _between_fibers(profile, neighbors & anchors.keys(), profiles, anchors, sign):
