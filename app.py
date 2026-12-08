@@ -19,7 +19,7 @@ from collagen.visualization import count_overlay, display_rgb
 from collagen.review_ui import reviewed_results
 from collagen.selection import SelectionFilters
 from collagen.ui import laboratory_header, empty_workspace, measurement_table
-from collagen.verification import VerificationSettings
+from collagen.verification import PRESETS, VerificationSettings
 
 
 @st.cache_data(show_spinner=False, max_entries=2)
@@ -82,12 +82,15 @@ with st.sidebar:
         exclude_boundary = st.checkbox('Automatic image-border exclusion', True, key='exclude_boundary',
                                        help='When disabled, visible traces at the edge may have partial lengths.')
         st.caption('Shape defaults are starting values for tuning. Shape and length changes apply to the current image.')
+    verification_preset = st.selectbox('Fiber Verification', list(PRESETS), index=1, key='verification_preset',
+                                       help='Controls the evidence needed for automatic eligibility. Ambiguous fibers can stay in review.')
     with st.expander('Original Image Verification', expanded=False):
         defaults = VerificationSettings()
         reset = {'verification_' + key: value for key, value in defaults.parameters().items()}
         reset['verification_hide_excluded'] = False
         st.button('Reset verification defaults', on_click=st.session_state.update, args=(reset,))
         verification_values = dict(
+            preset=verification_preset,
             enabled=st.checkbox('Enable original image verification', defaults.enabled, key='verification_enabled'),
             polarity=st.selectbox('Expected contrast polarity', ['auto', 'dark', 'bright'],
                                   format_func={'auto': 'Match thresholding', 'dark': 'Dark fibers',
@@ -108,7 +111,7 @@ with st.sidebar:
             neighbor_sensitivity=st.slider('Neighboring fiber verification sensitivity', 0., 1.,
                                            defaults.neighbor_sensitivity, .05, key='verification_neighbor_sensitivity'))
         hide_auto_exclusions = st.checkbox('Hide automatically excluded detections', key='verification_hide_excluded')
-        st.caption('Confidence is a 0–100 quality score. The exclusion score must be at or below the high-confidence score. The current image is reevaluated when these settings change.')
+        st.caption('Confidence is a 0–100 evidence score. Presets adjust the eligibility thresholds above. Verification changes reevaluate the current image.')
     st.caption('Configure the original image, then submit analysis.')
     with st.form('analysis_controls'):
         with st.expander('Image Calibration', expanded=True):

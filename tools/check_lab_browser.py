@@ -107,6 +107,11 @@ def interactions(browser,url,root,output,network_latency_ms=0):
         expect(frame.get_by_role('group',name=name,exact=True)).to_be_visible()
     assert frame.locator('body').evaluate('e=>getComputedStyle(e).backgroundColor')=='rgb(247, 248, 246)'
     source_pixels=frame.locator('#original-image').evaluate('c=>c.toDataURL()')
+    preset=page.get_by_role('combobox',name='Fiber Verification',exact=True)
+    expect(preset).to_have_value('Balanced')
+    for mode in ('Lenient','Strict'):
+        checks.choose_streamlit_option(page, 'Fiber Verification', mode)
+        cards(dict(candidate_count=3,accepted_measurement_count=2))
     page.get_by_text('Original Image Verification',exact=True).click()
     toggle=page.get_by_role('checkbox',name='Enable original image verification',exact=True)
     expect(toggle).to_be_checked()
@@ -131,6 +136,7 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     expect(canvas).to_have_attribute('data-inspected-fiber-id','')
     expect(page.get_by_text('Original image verification · 2 automatically excluded · 0 awaiting review',exact=True)).to_be_visible()
     page.get_by_role('button',name='Reset verification defaults',exact=True).click()
+    expect(preset).to_have_value('Balanced')
     cards(dict(candidate_count=3,manual_reviewed_count=0,accepted_measurement_count=2,review_required_count=1))
     saved()
     expect(canvas).to_have_attribute('data-active-fiber-id','1')

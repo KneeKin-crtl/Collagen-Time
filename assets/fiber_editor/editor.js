@@ -206,7 +206,9 @@ function updateMetadata(){
     const percentage=value=>value===null?'unavailable':(value*100).toFixed(1)+'%';
     const confidence=quality.confidence===null?'unavailable':quality.confidence.toFixed(1)+'/100';
     const reason=selected.verification_reason;
-    $('verification').textContent=`Original image confidence ${confidence} (${selected.verification_status}) · Local contrast ${percentage(quality.contrast)} · Centerline evidence ${percentage(quality.evidence)}${reason?' · '+reason:''}`;
+    const category=selected.locked_exclusion || selected.morphology_excluded?'Automatically excluded':
+      selected.verification_status==='intermediate' || selected.needs_review?'Requires review':'Eligible for review';
+    $('verification').textContent=`${category} · Original image confidence ${confidence} · Local contrast ${percentage(quality.contrast)} · Centerline evidence ${percentage(quality.evidence)} · Ridge alignment ${percentage(quality.ridge_support)}${reason?' · '+reason:''}`;
   }else $('verification').textContent='';
   points();controls();height();
 }

@@ -221,7 +221,8 @@ def select_baseline(baseline, filters):
     settings = filters.verification
     if baseline.parameters.get('verification_settings') != settings.parameters():
         evidence = verify_candidates(baseline.original, baseline.labels, table, baseline.centerlines, settings,
-                                     bright=baseline.parameters['segmentation'].get('bright', False))
+                                     bright=baseline.parameters['segmentation'].get('bright', False),
+                                     corrected_paths=getattr(baseline, 'corrected_paths', {}))
         table = with_evidence(table, evidence)
     table=apply_selection(table,filters)
     selected=table[table.included_in_measurement_statistics]
