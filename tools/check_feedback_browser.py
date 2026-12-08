@@ -958,7 +958,12 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     click(332,160,inspect=True);wait_saved();active(4)
     assert editor().locator('#image').evaluate('()=>assets.labels[202*assets.width+310]')==5
     click(310,202)
-    editor().locator('#overlap-id').select_option('5');wait_saved();active(5)
+    overlap=editor().locator('#overlap-id')
+    expect(overlap).to_be_visible()
+    wait_saved();active(None)
+    expect(overlap).to_have_value('')
+    expect(overlap.locator('option')).to_have_text(['Choose a fiber','Fiber 5','Fiber 4'])
+    overlap.select_option('5');wait_saved();active(5)
     expect(editor().locator('#measurement')).to_contain_text('Fiber 5 · Length')
     assert preview_pixel(330,160)[3]==0
     editor_control(editor(), '#zoom').fill('400');active(5)
