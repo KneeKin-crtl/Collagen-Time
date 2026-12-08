@@ -6,6 +6,9 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy.special import expit
+from scipy.ndimage import gaussian_filter
+from scipy.spatial import cKDTree
+from skimage.draw import disk
 
 from collagen.editor import editor_objects
 from collagen.export import result_archive
@@ -169,3 +172,114 @@ def test_original_evidence_cannot_waive_boundary_or_length_filters():
     assert result.summary['accepted_isolated_count'] == 0
     assert not result.table.loc[result.table.boundary_excluded, 'verification_samples'].any()
     assert result.table.loc[result.table.length_excluded, 'verification_status'].item() == 'high'
+
+
+@pytest.mark.parametrize('bright', [False, True])
+def test_ridge_alignment_screens_shifted_background_band_and_preserves_annotated_curves(monkeypatch, bright):
+    y, x = np.indices((165, 165))
+    inside = (x >= 16) & (x <= 145)
+    midpoint = 56 + np.rint(10 * np.sin(x / 24)).astype(int)
+    straight = (abs(y - 20) <= 3) & inside
+    curved = (abs(y - midpoint) <= 4) & inside
+    illumination = gaussian_filter(np.where((abs(y - 113) <= 1) & inside, 60., 180.), 4.)
+    image = np.where(straight | curved, 60., illumination)
+    if bright:
+        image = 255. - image
+    phantom = (abs(y - 119) <= 9) & inside
+    candidates = lambda _: straight | curved | phantom
+    settings = VerificationSettings(polarity='bright' if bright else 'dark')
+    with monkeypatch.context() as patch:
+        patch.setattr('collagen.verification._ridge_sampler', lambda *_: lambda *_: None)
+        without_ridges = analyze(image, .02, segmenter=candidates, verification=settings)
+    updated = analyze(image, .02, segmenter=candidates, verification=settings)
+    np.testing.assert_array_equal(updated.labels, without_ridges.labels)
+    true_ids = set(updated.labels[straight | curved])
+    previous_ids = set(without_ridges.table.loc[without_ridges.table.review_status.eq('accepted'), 'fiber_id'])
+    accepted_ids = set(updated.table.loc[updated.table.review_status.eq('accepted'), 'fiber_id'])
+    assert len(previous_ids - true_ids) == 1
+    assert accepted_ids == true_ids  # Zero false positives and zero misses in the automatic measurement set.
+    artifact = updated.table.loc[~updated.table.fiber_id.isin(true_ids)].iloc[0]
+    assert artifact.verification_pending and artifact.verification_ridge_support < .35
+    xs = np.arange(16, 146)
+    for annotation, width in ((np.column_stack((np.full(len(xs), 20), xs)), 7),
+                              (np.column_stack((midpoint[0, xs], xs)), 9)):
+        fid = int(updated.labels[tuple(annotation[0])])
+        points = updated.centerlines[fid]
+        distance = cKDTree(annotation).query(points)[0]
+        assert distance.mean() < 1.0
+        row = updated.table.set_index('fiber_id').loc[fid]
+        reference_length = np.linalg.norm(np.diff(annotation, axis=0), axis=1).sum() * .02
+        assert abs(row.length_um - reference_length) < .17
+        assert abs(row.mean_diameter_um - width * .02) < .045
+
+
+def test_visible_fragments_dont_justify_measuring_an_unsupported_bridge():
+    image = np.full((86, 168), 180, np.uint8)
+    image[33:40, 15:57] = 80
+    image[33:40, 91:147] = 80
+    mask = np.zeros_like(image, bool)
+    mask[33:40, 15:147] = True
+    result = analyze(image, .02, segmenter=lambda _: mask)
+    assert result.table.verification_excluded.item()
+    assert 'Unsupported connection' in result.table.verification_reason.item()
+    assert result.summary['accepted_isolated_count'] == 0
+
+
+def test_background_track_between_two_parallel_fibers_has_no_independent_ridge():
+    image = np.full((100, 170), 180, np.uint8)
+    image[40:47, 20:145] = 60
+    image[53:60, 20:145] = 75
+    mask = image != 180
+    mask[48:52, 20:145] = True
+    result = analyze(image, .02, segmenter=lambda _: mask)
+    row = result.table.set_index('fiber_id').loc[result.labels[49, 75]]
+    assert row.verification_excluded
+    assert row.verification_reason == 'No independent ridge between neighboring fibers'
+    assert not result.table.set_index('fiber_id').loc[[result.labels[y, 75] for y in (43, 56)],
+                                                     'verification_excluded'].any()
+
+
+def test_combined_mask_with_two_stronger_raw_ridges_stays_in_review():
+    image = np.full((100, 170), 180, np.uint8)
+    image[37:54, 20:145] = 140
+    image[37:44, 20:145] = 60
+    image[47:54, 20:145] = 60
+    result = analyze(image, .02, segmenter=lambda _: image != 180)
+    row = result.table.iloc[0]
+    assert row.verification_bracketed_fraction >= .65
+    assert row.verification_pending
+    assert 'Stronger parallel signals' in row.verification_reason
+    assert result.summary['accepted_isolated_count'] == 0
+
+
+def test_thin_curve_with_variable_width_retains_image_evidence():
+    expected = np.zeros((110, 190), bool)
+    for x in np.linspace(21, 164, 580):
+        y = 54 + 10 * np.sin(x / 17)
+        points = disk((y, x), 2. + .7 * np.sin(x / 16), shape=expected.shape)
+        expected[points] = True
+    image = gaussian_filter(np.where(expected, 165., 180.), .6)
+    result = analyze(image, .02, segmenter=lambda _: expected)
+    np.testing.assert_array_equal(result.labels > 0, expected)
+    assert result.table.verification_ridge_support.item() >= .5
+    assert not result.table.verification_excluded.item()
+    assert result.table.diameter_sd_um.item() > 0
+
+
+def test_presets_change_review_bar_and_preserve_faint_evidence_and_saved_decisions(tmp_path):
+    image = np.full((100, 158), 180., float)
+    image[24:31, 15:141] = 174.
+    image[64:71, 15:141] = 179.55
+    mask = image < 180.
+    baseline = analyze(image, .02, segmenter=lambda _: mask)
+    review = ReviewSession(baseline, FeedbackStore(tmp_path), 'faint.tiff', filters=SelectionFilters())
+    assert review.result.table.verification_status.tolist() == ['intermediate', 'intermediate']
+    review.correct(1, 'rejected', 'evaluation')
+    review.refresh()
+    for preset, expected in [('Lenient', 'high'), ('Balanced', 'intermediate'), ('Strict', 'intermediate')]:
+        review.set_filters(SelectionFilters(verification=VerificationSettings(preset=preset)))
+        assert review.result.table.verification_status.tolist() == [expected, 'intermediate']
+        assert review.result.table.verification_preset.tolist() == [preset, preset]
+        assert review.result.table.manual_classification.iloc[0] == 'rejected'
+        assert review.result.labels is baseline.labels
+        np.testing.assert_array_equal(review.result.centerlines[2], baseline.centerlines[2])

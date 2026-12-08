@@ -150,7 +150,7 @@ def editor_objects(table):
         except (TypeError,ValueError):
             saved_event=0
         verification = {name: float(row['verification_' + name]) if pd.notna(row.get('verification_' + name)) else None
-                        for name in ('confidence', 'contrast', 'evidence')}
+                        for name in ('confidence', 'contrast', 'evidence', 'ridge_support')}
         objects.append(dict(fiber_id=int(row['fiber_id']), accepted=bool(included),
                             approved=state in ('automatic_accepted', 'manual_accepted'),
                             review_state=state,
