@@ -30,6 +30,13 @@ def request_review_selection(selected_key, request_key):
                                        fiber_id=st.session_state.get(selected_key))
 
 
+def choose_review_object(widget_key, selected_key, request_key):
+    selected = st.session_state.get(widget_key)
+    if selected != st.session_state.get(selected_key):
+        st.session_state[selected_key] = selected
+        request_review_selection(selected_key, request_key)
+
+
 def visible_review_objects(table, view_mode, guided=False):
     return [obj for obj in editor_objects(table)
             if not obj['locked_exclusion'] and (not guided or obj['guided_eligible'])
@@ -304,8 +311,13 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
         st.caption('Left-click the analysis image to accept and right-click to reject. Shift-click or use Object ID to inspect before deciding. A/R classifies the selected fiber, N advances, Ctrl+Z undoes and Ctrl+Y redoes.')
         if st.session_state.get(selected_key) is not None and st.session_state.get(selected_key) not in ids:
             st.session_state[selected_key] = None
-        selected = st.selectbox('Object ID', ids, index=None, key=selected_key, disabled=not ids,
-                                on_change=request_review_selection, args=(selected_key, selection_key))
+        selected = st.session_state.get(selected_key)
+        # Keep the cursor independent of Streamlit widget rehydration. A fresh
+        # selector after a background run starts at the current saved cursor.
+        widget_key = f'{selected_key}-control-{selected}'
+        selected = st.selectbox('Object ID', ids, index=ids.index(selected) if selected is not None else None,
+                                key=widget_key, disabled=not ids, on_change=choose_review_object,
+                                args=(widget_key, selected_key, selection_key))
         st.caption('Use these buttons to confirm an already correct decision as a reviewed training/evaluation example. A click toggle also saves a reviewed example. Each object is one detected mask; connected fibers may share a mask until individually outlined.')
         st.caption('A blue outline marks the selected mask. Guided review advances to the next unreviewed object after a toolbar or keyboard decision. A direct mouse decision keeps the clicked mask selected.')
         if selected is not None:
