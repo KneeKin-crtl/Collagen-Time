@@ -216,7 +216,7 @@ with detection:
     st.subheader('Fiber detection')
     detection_status = st.container()
 
-draft = None
+draft, settings_error = None, None
 try:
     if image is None:
         raise ValueError('Choose a valid image before analyzing.')
@@ -239,29 +239,30 @@ try:
     draft = dict(image_key=image_key, calibration=calibration, settings=settings,
                    scale_bar_review=scale_review, selection_filters=filters.parameters())
 except ValueError as error:
-    if submitted:
-        settings_status.error(str(error))
+    settings_error = str(error)
 
 applied = st.session_state.get('request')
 if submitted and draft is not None:
     if applied != draft:
         st.session_state.pop('archive', None)
     st.session_state['request'] = draft
+    applied = draft
     if st.session_state[STAGE_KEY] != REVIEW:
         st.session_state['_open_stage'] = REVIEW
         st.rerun()
-elif not submitted:
-    if applied and draft != applied:
-        settings_status.warning('Pending calibration or detection changes. Run Analysis to apply.')
-    else:
-        settings_status.caption('Length, shape and verification filters update the current analysis. Run Analysis applies calibration and advanced detection settings.')
+if submitted and settings_error:
+    settings_status.error(settings_error)
+elif applied and draft != applied:
+    settings_status.warning('Pending calibration or detection changes. Run Analysis to apply.')
+else:
+    settings_status.caption('Length, shape and verification filters update the current analysis. Run Analysis applies calibration and advanced detection settings.')
 with detection_status:
     if applied:
         st.caption('Applied settings are listed below. Use Analysis settings to make changes.')
         with st.expander('Applied detection settings'):
             st.json({**applied['settings'], 'calibration_um_per_px': applied['calibration'],
                      'selection_filters': applied['selection_filters']}, expanded=1)
-        if draft != applied and not submitted:
+        if draft != applied:
             st.info('Calibration or detection settings have pending edits. Select Run Analysis to apply them.')
     else:
         st.info('Open a microscope image, enter its calibration, then select Run Analysis in Analysis settings.')

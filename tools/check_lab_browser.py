@@ -144,9 +144,18 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     assert canvas.evaluate('()=>state.points.slice()')==draft
     frame.locator('#clear').click()
     frame.locator('#return-review').click()
+    sigma=page.get_by_role('spinbutton',name='Gaussian sigma (pixels)',exact=True)
+    sigma.fill('0.75')
+    sigma.press('Tab')
+    pending=page.get_by_text('Pending calibration or detection changes. Run Analysis to apply.',exact=True)
+    expect(pending).to_be_visible()
     page.locator('.st-key-settings-mode').get_by_text('Basic',exact=True).click()
     expect(page.locator('.st-key-advanced-settings')).to_be_hidden()
     checks.open_settings(page, 'Thresholding')
+    assert float(sigma.input_value())==0.75
+    sigma.fill('0')
+    sigma.press('Tab')
+    expect(pending).to_be_hidden()
     expect(page.get_by_role('checkbox',name='Bright fibers on dark background',exact=True)).to_be_checked()
     expect(canvas).to_have_attribute('data-review-context',review_context)
     assert frame.locator('#original-image').evaluate('c=>c.toDataURL()')==source_pixels

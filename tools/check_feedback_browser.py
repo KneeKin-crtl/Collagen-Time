@@ -934,7 +934,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     assert resolved_rows[5]['included_in_measurement_statistics']=='True'
     assert resolved_rows[5]['object_source']=='manual'
     assert float(resolved_rows[5]['length_um'])>0 and float(resolved_rows[5]['mean_diameter_um'])>0
-    assert color(330,160)[0]>color(330,160)[1], 'Outline must not approve the entire connected crossing.'
+    assert color(330,160)==artifact_gray, 'Outline must not approve the entire connected crossing.'
     # The repaired outline remains the only measurable object at the shared pixel.
     editor_control(editor(), '#guided').check();wait_saved();active(1)
     click(332,160,inspect=True);wait_saved();active(4)
