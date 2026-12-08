@@ -25,6 +25,9 @@ input[type="range"] { width: 130px; max-width: 45vw; }
 #mode-label { font-size: 12px; font-weight: 600; color: var(--lab-accent); margin: 0 0 5px; }
 #diagnostic-panel { font-size: 12px; color: var(--lab-muted); padding: 8px; border: 1px solid var(--lab-border); border-radius: 6px; }
 #diagnostic-panel[hidden] { display: none; }
+#diagnostic-search { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+#diagnostic-id { width: 8em; }
+#diagnostic-evidence { white-space: pre-wrap; overflow-wrap: anywhere; }
 #click-log { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #status { color: var(--lab-muted); font-size: 12px; line-height: 1.45; min-height: 23px; padding: 3px 0 7px; }
 #overlap-picker { display: flex; align-items: center; gap: 8px; margin: 5px 0; }

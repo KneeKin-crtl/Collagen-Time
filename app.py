@@ -6,7 +6,7 @@ from collagen.preprocessing import normalize
 from collagen.loading import load_image
 from collagen.pipeline import analyze_pixels, calibrate_analysis, ensure_annotation
 from collagen.quality import counted_candidates
-from collagen.segmentation import ThresholdSegmenter
+from collagen.segmentation import SEGMENTATION_VERSION, ThresholdSegmenter
 from collagen.exclusions import (MINIMUM_FIBER_LENGTH_NM, automatic_exclusion_rows,
                                  suggest_scale_bar_region, validate_regions)
 from collagen.export import (boundary_exclusion_log, csv_bytes, length_exclusion_log,
@@ -19,7 +19,7 @@ from collagen.visualization import count_overlay, display_rgb
 from collagen.review_ui import reviewed_results
 from collagen.selection import SelectionFilters
 from collagen.ui import laboratory_header, empty_workspace, measurement_table
-from collagen.verification import PRESETS, VerificationSettings
+from collagen.verification import PRESETS, VERIFICATION_VERSION, VerificationSettings
 
 
 @st.cache_data(show_spinner=False, max_entries=2)
@@ -29,8 +29,8 @@ def load_preview(data, filename):
 
 
 @st.cache_data(show_spinner=False, max_entries=2)
-def cached_pixels(data, filename, settings):
-    """Cache full-resolution candidates and their detailed decision annotation."""
+def cached_pixels(data, filename, settings, segmentation_version):
+    """Cache full-resolution candidates using the detector version as part of the key."""
     image, _ = load_preview(data, filename)
     return analyze_pixels(image, filename, ThresholdSegmenter(**settings['segmentation']),
                           settings['sigma'], settings['min_area'], settings['exclusion_px'],
@@ -86,12 +86,13 @@ with st.sidebar:
                                        help='Controls the evidence needed for automatic eligibility. Ambiguous fibers can stay in review.')
     with st.expander('Original Image Verification', expanded=False):
         defaults = VerificationSettings()
-        reset = {'verification_' + key: value for key, value in defaults.parameters().items()}
+        reset = {'verification_' + key: value for key, value in defaults.parameters().items() if key != 'enabled'}
         reset['verification_hide_excluded'] = False
         st.button('Reset verification defaults', on_click=st.session_state.update, args=(reset,))
+        has_analysis = image is not None and st.session_state.get('request', {}).get('image_key') == image_key
+        reevaluate_verification = st.button('Reevaluate fiber verification', disabled=not has_analysis)
         verification_values = dict(
             preset=verification_preset,
-            enabled=st.checkbox('Enable original image verification', defaults.enabled, key='verification_enabled'),
             polarity=st.selectbox('Expected contrast polarity', ['auto', 'dark', 'bright'],
                                   format_func={'auto': 'Match thresholding', 'dark': 'Dark fibers',
                                                'bright': 'Bright fibers'}.get, key='verification_polarity'),
@@ -111,7 +112,7 @@ with st.sidebar:
             neighbor_sensitivity=st.slider('Neighboring fiber verification sensitivity', 0., 1.,
                                            defaults.neighbor_sensitivity, .05, key='verification_neighbor_sensitivity'))
         hide_auto_exclusions = st.checkbox('Hide automatically excluded detections', key='verification_hide_excluded')
-        st.caption('Confidence is a 0–100 evidence score. Presets adjust the eligibility thresholds above. Verification changes reevaluate the current image.')
+        st.caption('Original-image verification is required for automatic acceptance. Confidence is a 0–100 evidence score.')
     st.caption('Configure the original image, then submit analysis.')
     with st.form('analysis_controls'):
         with st.expander('Image Calibration', expanded=True):
@@ -202,10 +203,13 @@ if request is not None and image is not None and request['image_key'] == image_k
     try:
         settings = {**request['settings'], 'exclude_boundary': exclude_boundary}
         verification = VerificationSettings(**verification_values)
-        baseline_request = dict(image_key=image_key, calibration=request['calibration'], settings=settings)
-        if st.session_state.get('_baseline_request') != baseline_request:
+        baseline_request = dict(image_key=image_key, calibration=request['calibration'], settings=settings,
+                                verification_version=VERIFICATION_VERSION, segmentation_version=SEGMENTATION_VERSION)
+        if st.session_state.get('_baseline_request') != baseline_request or reevaluate_verification:
+            st.session_state.pop('archive', None)
+            st.session_state.pop('feedback_backup', None)
             with st.spinner('Analyzing image…'):
-                pixels = cached_pixels(data, upload.name, settings)
+                pixels = cached_pixels(data, upload.name, settings, SEGMENTATION_VERSION)
                 st.session_state['_baseline'] = calibrate_analysis(pixels, request['calibration'],
                                                                    render=False, verification=verification)
                 st.session_state['_baseline_request'] = baseline_request

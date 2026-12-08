@@ -17,7 +17,7 @@ from collagen.pipeline import analyze
 from collagen.review import ReviewSession
 from collagen.segmentation import ThresholdSegmenter
 from collagen.selection import SelectionFilters, select_baseline
-from collagen.verification import VerificationSettings
+from collagen.verification import VerificationSettings, verify_candidates
 from collagen.visualization import REVIEW_COLORS, review_overlay
 
 
@@ -138,7 +138,9 @@ def test_live_settings_manual_review_and_exports_use_the_same_exact_candidate(tm
     original_context, review_key = review.context, review.analysis_key
     review.set_filters(SelectionFilters(verification=VerificationSettings(enabled=False)))
     assert review.analysis_key == review_key and review.context != original_context
-    assert review.result.summary['accepted_measurement_count'] == 3
+    assert review.result.summary['accepted_measurement_count'] == 0
+    assert review.result.table.verification_confidence.isna().all()
+    assert review.result.table.verification_gate_status.eq('unavailable').all()
     review.correct(3, 'accepted', 'evaluation')
     review.refresh()
     review.set_filters(SelectionFilters())
@@ -196,7 +198,8 @@ def test_ridge_alignment_screens_shifted_background_band_and_preserves_annotated
     true_ids = set(updated.labels[straight | curved])
     previous_ids = set(without_ridges.table.loc[without_ridges.table.review_status.eq('accepted'), 'fiber_id'])
     accepted_ids = set(updated.table.loc[updated.table.review_status.eq('accepted'), 'fiber_id'])
-    assert len(previous_ids - true_ids) == 1
+    assert not previous_ids
+    assert without_ridges.table.loc[without_ridges.table.fiber_id.isin(true_ids), 'verification_gate_status'].eq('unavailable').all()
     assert accepted_ids == true_ids  # Zero false positives and zero misses in the automatic measurement set.
     artifact = updated.table.loc[~updated.table.fiber_id.isin(true_ids)].iloc[0]
     assert artifact.verification_pending and artifact.verification_ridge_support < .35
@@ -264,6 +267,55 @@ def test_thin_curve_with_variable_width_retains_image_evidence():
     assert result.table.verification_ridge_support.item() >= .5
     assert not result.table.verification_excluded.item()
     assert result.table.diameter_sd_um.item() > 0
+
+
+def test_broad_illumination_band_with_good_ridge_stays_out_of_measurements(tmp_path):
+    y, x = np.indices((170, 220))
+    along = expit((x - 25) / 3) * expit((185 - x) / 3)
+    image = 180 - 75 * np.exp(-.5 * ((y - 109 - 3 * np.sin(x / 26)) / 6) ** 2) * along
+    image[29:36, 25:186] = 60
+    segmenter = ThresholdSegmenter(method='manual', bright=False, threshold=.5)
+    baseline = analyze(image, .02, segmenter=segmenter)
+    assert baseline.summary['candidate_count'] == 2
+    assert baseline.summary['accepted_isolated_count'] == 1
+    phantom_id = int(baseline.labels[108, 100])
+    row = baseline.table.set_index('fiber_id').loc[phantom_id]
+    assert row.baseline_review_status == 'accepted' and row.candidate_threshold_px == row.area_px
+    assert row.verification_ridge_support >= .95 and row.verification_evidence >= .9
+    assert row.verification_cross_section_support < .2
+    assert row.verification_pending and 'mask boundary' in row.verification_reason
+
+    # An older cached verifier saw the same elongated mask and Sato response
+    # and stamped it high. Reopen with that cache and an old saved approval.
+    outdated = baseline.table.copy()
+    outdated.loc[outdated.fiber_id.eq(phantom_id),
+                 ['verification_status', 'verification_measurement_supported']] = ['high', True]
+    legacy = replace(baseline, table=outdated, parameters={**baseline.parameters, 'verification_version': 1})
+    store = FeedbackStore(tmp_path)
+    review = ReviewSession(legacy, store, 'illumination.tiff', filters=SelectionFilters())
+    review.correct(phantom_id, 'accepted', 'evaluation')
+    reopened = ReviewSession(legacy, store, 'illumination.tiff', filters=SelectionFilters())
+    assert reopened.analysis_key == review.analysis_key
+    row = reopened.result.table.set_index('fiber_id').loc[phantom_id]
+    assert row.manual_classification == 'accepted' and row.review_approved
+    assert row.automatic_classification == 'accepted' and row.automatic_decision == 'requires_review'
+    assert not row.included_in_measurement_statistics
+    np.testing.assert_array_equal(reopened.result.labels, baseline.labels)
+    with zipfile.ZipFile(BytesIO(result_archive(reopened.result))) as archive:
+        measured = pd.read_csv(BytesIO(archive.read('accepted_measurements.csv')))
+        assert phantom_id not in measured.fiber_id.tolist()
+
+
+def test_mislabeled_or_unavailable_centerline_has_no_score():
+    image = np.zeros((100, 160), np.uint8)
+    image[20:27, 20:140] = 180
+    result = analyze(image, .02)
+    trace = result.centerlines[1] + [10, 0]
+    for traces, reason in [({1: trace}, 'coordinates do not match'), ({}, 'No usable centerline')]:
+        evidence = verify_candidates(image, result.labels, result.table, traces, VerificationSettings(), bright=True)[1]
+        assert evidence['verification_status'] == 'unavailable'
+        assert evidence['verification_confidence'] is None
+        assert reason in evidence['verification_reason']
 
 
 def test_presets_change_review_bar_and_preserve_faint_evidence_and_saved_decisions(tmp_path):

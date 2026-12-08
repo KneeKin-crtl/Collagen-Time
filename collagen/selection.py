@@ -8,7 +8,8 @@ import pandas as pd
 
 from .morphology import DEFAULTS, exclusion_reasons
 from .exclusions import BOUNDARY_REASON, MINIMUM_FIBER_LENGTH_NM, below_minimum_length, boundary_rows
-from .verification import VerificationSettings, verification_counts, verify_candidates, with_evidence
+from .verification import (VERIFICATION_VERSION, VerificationSettings, current_evidence, verification_counts,
+                           verification_gate, verify_candidates, with_evidence)
 
 
 CATEGORIES = ('accepted', 'rejected', 'out_of_range', 'too_small', 'ambiguous', 'noise')
@@ -133,17 +134,22 @@ def apply_selection(table, filters):
         morphology = exclusion_reasons(row, settings) if not boundary else []
         if morphology and not row['length_excluded']:
             category, reasons = 'noise', [*reasons, *morphology]
-        verification_status = row.get('verification_status') if filters.verification.enabled else 'disabled'
+        verification_status, evidence_measurable, evidence_reason = verification_gate(
+            row, enabled=filters.verification.enabled)
         verification_excluded = verification_status == 'low'
-        verification_reviewable = verification_status == 'intermediate' and category == 'accepted'
+        verification_reviewable = verification_status in ('unavailable', 'intermediate') and (
+            category == 'accepted' or (category == 'noise' and not morphology))
         if verification_excluded:
-            evidence_reasons = row['verification_reason'].split(';')
+            evidence_reasons = evidence_reason.split(';')
             hard.extend(evidence_reasons)
             reasons.extend(evidence_reasons)
             if not row['length_excluded']:
                 category = 'noise'
-        elif verification_reviewable:
-            category, reasons = 'ambiguous', row['verification_reason'].split(';')
+        elif verification_status != 'high':
+            if not evidence_measurable:
+                hard.append('original_image_verification_required')
+            if verification_reviewable:
+                category, reasons = 'ambiguous', evidence_reason.split(';')
         cv = (100 * row['diameter_sd_um'] / diameter
               if row.get('diameter_samples', 0) >= 8 and finite else np.nan)
         inconsistent = bool(filters.max_diameter_cv_pct and cv > filters.max_diameter_cv_pct)
@@ -174,12 +180,18 @@ def apply_selection(table, filters):
             category = automatic_category = 'rejected'
             reasons = automatic_reasons = [BOUNDARY_REASON]
         accepted = category == 'accepted'
+        crossing_excluded = row.get('crossing_merge', False) and filters.crossing_policy == 'exclude'
+        automatic_decision = ('accepted' if automatic_category == 'accepted' else
+                              'requires_review' if automatic_category == 'ambiguous' and not crossing_excluded
+                              else 'rejected')
         quality = list(dict.fromkeys(flags + automatic_reasons + ([override] if override else [])))
-        requires_review = category == 'ambiguous' and not (
-            row.get('crossing_merge', False) and filters.crossing_policy == 'exclude')
+        requires_review = category == 'ambiguous' and not crossing_excluded
         if manual == 'accepted' and not accepted:
             requires_review = True
         extra.append(dict(selection_category=category, automatic_category=automatic_category,
+                          automatic_decision=automatic_decision,
+                          verification_gate_status=verification_status,
+                          verification_gate_reason='' if verification_status == 'high' else evidence_reason,
                           morphology_reason=';'.join(morphology),
                           morphology_excluded=bool(morphology and not accepted),
                           morphology_override_available=bool(morphology and not hard),
@@ -201,7 +213,8 @@ def apply_selection(table, filters):
     boolean = ('morphology_excluded', 'morphology_override_available', 'requires_manual_review',
                'included_in_measurement_statistics', 'verification_excluded', 'verification_reviewable',
                'verification_pending', 'manual_accept_eligible')
-    for name in ('morphology_reason', 'selection_category', 'automatic_category', 'automatic_exclusion_reason', 'exclusion_reason',
+    for name in ('morphology_reason', 'selection_category', 'automatic_category', 'automatic_decision',
+                 'verification_gate_status', 'verification_gate_reason', 'automatic_exclusion_reason', 'exclusion_reason',
                  'quality_flags', 'selection_override', 'area_um2', 'mean_width_px', 'mean_diameter_nm',
                  'diameter_sd_nm', 'diameter_cv_pct', 'filter_thresholds', 'classification',
                  'review_status', 'measurement_status', *boolean):
@@ -219,7 +232,7 @@ def select_baseline(baseline, filters):
     table['decision_source']='baseline'
     table['model_version']='baseline'
     settings = filters.verification
-    if baseline.parameters.get('verification_settings') != settings.parameters():
+    if not current_evidence(baseline, settings):
         evidence = verify_candidates(baseline.original, baseline.labels, table, baseline.centerlines, settings,
                                      bright=baseline.parameters['segmentation'].get('bright', False),
                                      corrected_paths=getattr(baseline, 'corrected_paths', {}))
@@ -237,4 +250,5 @@ def select_baseline(baseline, filters):
              'selection_categories':{category:int(table.selection_category.eq(category).sum()) for category in CATEGORIES}}
     return replace(baseline,table=table,summary=summary,annotated=None,id_labels=None,
                    parameters={**baseline.parameters, 'minimum_fiber_length_nm':filters.min_length_um * 1000,
+                               'verification_version':VERIFICATION_VERSION,
                                'verification_settings':settings.parameters(), 'selection_filters':filters.parameters()})

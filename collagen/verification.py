@@ -12,12 +12,16 @@ from skimage.filters import sato
 
 from .geometry import ordered_path, skeleton_graph
 
+VERIFICATION_VERSION = 2
+
 FIELDS = (
     'verification_status', 'verification_confidence', 'verification_contrast',
     'verification_evidence', 'verification_one_sided_evidence', 'verification_samples',
     'verification_polarity', 'verification_neighbor_id', 'verification_neighbor_distance_px',
     'verification_parallel_fraction', 'verification_shared_mask', 'verification_separation',
-    'verification_ridge_support', 'verification_bracketed_fraction', 'verification_preset', 'verification_reason',
+    'verification_ridge_support', 'verification_bracketed_fraction', 'verification_preset',
+    'verification_cross_section_support', 'verification_cross_section_samples',
+    'verification_measurement_supported', 'verification_reason',
 )
 
 PRESETS = {'Lenient': (-.015, -.15, -8.), 'Balanced': (0., 0., 0.), 'Strict': (.02, .15, 8.)}
@@ -106,7 +110,7 @@ def _trace_stations(centerline, width, *, ordered=False):
     return at(stations[usable]), tangent[usable] / norm[usable, None]
 
 
-def _flank(image, labels, source, outline, fiber_id, core, centers, normal, width, sign):
+def _flank(image, labels, source, outline, fiber_id, core, centers, normal, width, sign, *, wall=False):
     # Sample immediately outside the contiguous mask. Stop at another label
     # (or a re-entry into the same mask on a curved trace).
     offsets = np.arange(1., max(14, 2.5 * width + 9))
@@ -133,7 +137,38 @@ def _flank(image, labels, source, outline, fiber_id, core, centers, normal, widt
     noise = 1.4826 * _median(np.abs(values - background[:, None]), context) / scale
     near_neighbors = outside & (owner > 0) & (owner != fiber_id) & (step <= max(7, width + 6))
     ids = set(owner[near_neighbors].tolist())
-    return sign * _relative(core, background), sign * _relative(core, near), noise, ids
+    result = (sign * _relative(core, background), sign * _relative(core, near), noise, ids)
+    if not wall:
+        return result
+    # Use the first exterior samples to estimate the local background trend.
+    # A broad trough can be darker than both flanks while its slopes continue
+    # smoothly through the mask walls. Subtract the extrapolated drift and
+    # look for a residual transition near each actual wall.
+    near_context = context & (step <= 2)
+    far_context = context & (step > 2)
+    two_samples = context.sum(axis=1) == 2
+    near_context[two_samples] = context[two_samples] & (step[two_samples] == 1)
+    far_context[two_samples] = context[two_samples] & (step[two_samples] == 2)
+    distance = np.broadcast_to(offsets, values.shape)
+    near_value, far_value = _median(values, near_context), _median(values, far_context)
+    near_dist, far_dist = _median(distance, near_context), _median(distance, far_context)
+    slope = (far_value - near_value) / (far_dist - near_dist)
+    wall_index = np.argmax(outside, axis=1)
+    inner_index = np.maximum(0, wall_index - 1)
+    inner_value = values[np.arange(len(core)), inner_index]
+    inner_dist = offsets[inner_index]
+    # When a one-pixel wall has no interior flank sample, use the centerline itself.
+    inner_value = np.where(wall_index > 0, inner_value, core)
+    inner_dist = np.where(wall_index > 0, inner_dist, 0.)
+    residual_core = sign * _relative(core, near_value - slope * near_dist)
+    residual_edge = sign * _relative(inner_value, near_value - slope * (near_dist - inner_dist))
+    fitted_background = near_value[:, None] + slope[:, None] * (distance - near_dist[:, None])
+    drift_noise = 1.4826 * _median(np.abs(_relative(values, fitted_background)), context)
+    floor = np.maximum(.0015, 1.2 * drift_noise)
+    available = np.isfinite(residual_core) & np.isfinite(residual_edge)
+    sharp_edge = residual_edge >= np.maximum(floor, .2 * result[1])
+    localized = available & (residual_edge >= floor) & ((residual_core >= floor) | sharp_edge)
+    return *result, available, localized
 
 
 @dataclass
@@ -142,7 +177,7 @@ class _Profile:
     tangent: np.ndarray
     core: np.ndarray
     width: float
-    contrast: float
+    contrast: float | None
     evidence: float
     one_sided: float
     strength: float
@@ -157,6 +192,8 @@ class _Profile:
     unsupported_bridge: bool
     faint_bilateral: float
     bracketed_fraction: float
+    cross_section_support: float | None
+    cross_section_samples: int
 
 
 def _ridge_sampler(image, sign):
@@ -206,8 +243,10 @@ def _profile(image, labels, source, outline, fiber_id, centerline, row, sign, *,
     # use raw pixel samples with explicit label-0 membership.
     core = map_coordinates(image, centers.T, order=1, mode='nearest')
     normal = tangent[:, ::-1] * np.array([-1, 1])
-    left, left_near, noise_left, ids_left = _flank(image, labels, source, outline, fiber_id, core, centers, normal, width, sign)
-    right, right_near, noise_right, ids_right = _flank(image, labels, source, outline, fiber_id, core, centers, -normal, width, sign)
+    left, left_near, noise_left, ids_left, left_wall, left_local = _flank(
+        image, labels, source, outline, fiber_id, core, centers, normal, width, sign, wall=True)
+    right, right_near, noise_right, ids_right, right_wall, right_local = _flank(
+        image, labels, source, outline, fiber_id, core, centers, -normal, width, sign, wall=True)
     bilateral = np.minimum(left, right)
     strongest = np.fmax(left, right)
     noise = np.fmax(noise_left, noise_right)
@@ -225,7 +264,7 @@ def _profile(image, labels, source, outline, fiber_id, centerline, row, sign, *,
     can_anchor = (not row.get('boundary_excluded', False) and not row.get('excluded_region', False)
                   and row.get('baseline_review_status', row['review_status']) == 'accepted'
                   and 'superseded_by_manual_outline' not in row.get('qc_flags', ''))
-    contrast = np.median(bilateral[np.isfinite(bilateral)]) if np.isfinite(bilateral).any() else 0.
+    contrast = float(max(0., np.median(bilateral[np.isfinite(bilateral)]))) if np.isfinite(bilateral).any() else None
     strength = np.median(strongest[np.isfinite(strongest)]) if np.isfinite(strongest).any() else 0.
     # Require the local signal to fall below noise on both sides. An
     # occluded flank alone cannot establish a gap or unsupported extension.
@@ -240,10 +279,16 @@ def _profile(image, labels, source, outline, fiber_id, centerline, row, sign, *,
     ridge_support = ridge(centers, normal, width, raw_support) if ridge and raw_support.any() else None
     bracketed = (_bracketed_fraction(image, centers, normal, core, width, sign, noise_floor)
                  if width >= 5. and raw_support.any() else 0.)
-    return _Profile(centers, tangent, core, width, float(max(0., contrast)), float(np.mean(supported)),
+    observed_sections = int(np.count_nonzero(left_wall & right_wall))
+    local = faint & left_local & right_local
+    unsupported_sections = left_wall & right_wall & ~local
+    local_gap = local.any() and '1' * steps in ''.join('1' if item else '0' for item in unsupported_sections)
+    local_support = float(np.mean(local)) if observed_sections else None
+    return _Profile(centers, tangent, core, width, contrast, float(np.mean(supported)),
                     float(np.mean(one_sided)), float(max(0., strength)), float(np.mean(strongest < -.003)),
                     sides, float(np.mean(missing)), ids_left | ids_right, can_anchor, shape_quality,
-                    bool(gap), ridge_support, bool(bridge), float(np.mean(faint)), bracketed)
+                    bool(gap or local_gap), ridge_support, bool(bridge), float(np.mean(faint)), bracketed,
+                    local_support, observed_sections)
 
 
 def _bracketed_fraction(image, centers, normal, core, width, sign, noise_floor):
@@ -261,13 +306,14 @@ def _assessment(profile, settings):
     contrast_delta, evidence_delta, score_delta = PRESETS[settings.preset]
     contrast_limit = np.clip(settings.minimum_local_contrast + contrast_delta, 0, 1)
     evidence_limit = np.clip(settings.minimum_centerline_evidence + evidence_delta, 0, 1)
-    contrast_score = min(1., profile.contrast / max(.025, contrast_limit))
-    confidence = 100 * (.30 * contrast_score + .40 * profile.evidence
+    contrast_score = min(1., (profile.contrast or 0) / max(.025, contrast_limit))
+    confidence = 100 * (.30 * contrast_score + .20 * profile.evidence
+                        + .20 * (profile.cross_section_support or 0)
                         + .20 * profile.one_sided + .10 * profile.shape_quality
                         + .11 * profile.missing_flank)
     confidence = min(confidence, 100.)
     reasons = []
-    if profile.contrast < contrast_limit:
+    if profile.contrast is not None and profile.contrast < contrast_limit:
         reasons.append('Insufficient local contrast')
     if profile.evidence < evidence_limit:
         reasons.append('Insufficient original image evidence')
@@ -280,20 +326,35 @@ def _assessment(profile, settings):
         confidence = max(0., confidence - 12.)
         reasons.append('Stronger parallel signals on both sides of centerline')
     if profile.unsupported_bridge:
-        return min(confidence, settings.exclusion_confidence), 'low', 'Unsupported connection between visible sections'
+        return min(confidence, settings.exclusion_confidence), 'low', 'Unsupported connection between visible sections', False
+    if profile.contrast is not None and profile.one_sided < .2 and profile.faint_bilateral < .2:
+        return confidence, 'low', 'No independent fiber structure', False
+    enough_sections = profile.cross_section_samples >= max(3, np.ceil(len(profile.centers) * .5))
+    if not enough_sections or profile.ridge_support is None:
+        if enough_sections and profile.faint_bilateral < .2 and profile.one_sided > .35:
+            return confidence, 'low', 'Background intensity artifact or one-sided edge', False
+        reason = ('Insufficient original-image comparisons at both mask edges' if not enough_sections
+                  else 'Ridge alignment is unavailable along the measured centerline')
+        return None, 'unavailable', reason, False
+    localized = profile.cross_section_support
+    required = max(.5, evidence_limit)
+    if localized < required:
+        reasons.append('Original signal does not form sustained edges at the mask boundary')
+    measurable = (localized >= .5 and profile.ridge_support >= .35 and not profile.unsupported_span
+                  and profile.bracketed_fraction < .65)
     if (not reasons and confidence >= min(100., settings.minimum_confidence + score_delta)
-            and profile.evidence > 0):
-        return confidence, 'high', ''
+            and profile.evidence > 0 and measurable):
+        return confidence, 'high', '', True
     # Weak but persistent ridges remain available for original-image review.
     reviewable = profile.evidence >= .25 or profile.one_sided >= .55
     corroborated = ((profile.ridge_support or 0) >= .35
                     and (profile.evidence >= .25 or profile.missing_flank >= .45))
     faint_ridge = profile.faint_bilateral >= .55 and (profile.ridge_support or 0) >= .55
     if faint_ridge or (reviewable and (confidence >= settings.exclusion_confidence or corroborated)):
-        return confidence, 'intermediate', ';'.join(reasons or ['Below high-confidence threshold'])
+        return confidence, 'intermediate', ';'.join(reasons or ['Below high-confidence threshold']), measurable
     if profile.one_sided > .35 and profile.evidence < .2:
         reasons.append('Background intensity artifact or one-sided edge')
-    return confidence, 'low', ';'.join(reasons or ['No independent fiber structure'])
+    return confidence, 'low', ';'.join(reasons or ['No independent fiber structure']), False
 
 
 def _pair_evidence(image, sign, profile, anchor, tree, sensitivity):
@@ -341,6 +402,18 @@ def _between_fibers(profile, neighbors, profiles, trees, sign):
     return bool(np.mean(left & right) >= .65)
 
 
+def _trace_inside_mask(points, source, outline, fiber_id):
+    points = np.asarray(points)
+    if (points.ndim != 2 or points.shape[1] != 2 or not np.issubdtype(points.dtype, np.integer)
+            or np.any(points < 0) or np.any(points >= source.shape)):
+        return False
+    if outline is None:
+        return bool(np.all(source[tuple(points.T)] == fiber_id))
+    (top, left, _, _), mask = outline
+    local = points - (top, left)
+    return bool(np.all(local >= 0) and np.all(local < mask.shape) and np.all(mask[tuple(local.T)]))
+
+
 def verify_candidates(original, labels, table, centerlines, settings, *, bright=False,
                       overlaps=None, base_labels=None, outlines=None, corrected_paths=None):
     """Map candidate IDs to exportable evidence on original image coordinates.
@@ -350,8 +423,10 @@ def verify_candidates(original, labels, table, centerlines, settings, *, bright=
     """
     polarity = ('bright' if bright else 'dark') if settings.polarity == 'auto' else settings.polarity
     defaults = dict.fromkeys(FIELDS)
-    defaults.update(verification_status='disabled' if not settings.enabled else 'intermediate',
-                    verification_polarity=polarity, verification_samples=0, verification_reason='',
+    defaults.update(verification_status='unavailable',
+                    verification_polarity=polarity, verification_samples=0, verification_cross_section_samples=0,
+                    verification_measurement_supported=False,
+                    verification_reason='Original-image verification has been disabled' if not settings.enabled else '',
                     verification_preset=settings.preset)
     if not settings.enabled or table.empty:
         return {int(fiber_id): defaults.copy() for fiber_id in table.fiber_id}
@@ -369,19 +444,27 @@ def verify_candidates(original, labels, table, centerlines, settings, *, bright=
         paths = corrected_paths.get(fiber_id)
         centerline = ((paths[0] if len(paths) == 1 and np.isfinite(row['length_um']) else None)
                       if paths is not None else centerlines.get(fiber_id))
-        profile = (_profile(image, labels, source, outlines.get(fiber_id), fiber_id, centerline, row, sign,
+        outline = outlines.get(fiber_id)
+        if centerline is not None and not _trace_inside_mask(centerline, source, outline, fiber_id):
+            result['verification_reason'] = 'Centerline coordinates do not match the original candidate mask'
+            continue
+        profile = (_profile(image, labels, source, outline, fiber_id, centerline, row, sign,
                             ordered=paths is not None, ridge=ridge)
                    if centerline is not None else None)
         if profile is None:
-            result.update(verification_confidence=0., verification_reason='No usable centerline for original image verification')
+            result['verification_reason'] = 'No usable centerline for original-image verification'
             continue
         profiles[fiber_id] = profile
-        confidence, status, reason = _assessment(profile, settings)
-        result.update(verification_confidence=round(confidence, 1), verification_status=status,
+        confidence, status, reason, measurable = _assessment(profile, settings)
+        result.update(verification_confidence=round(confidence, 1) if confidence is not None else None,
+                      verification_status=status,
                       verification_reason=reason, verification_contrast=profile.contrast,
                       verification_evidence=profile.evidence, verification_one_sided_evidence=profile.one_sided,
                       verification_ridge_support=profile.ridge_support,
                       verification_bracketed_fraction=profile.bracketed_fraction,
+                      verification_cross_section_support=profile.cross_section_support,
+                      verification_cross_section_samples=profile.cross_section_samples,
+                      verification_measurement_supported=measurable,
                       verification_samples=len(profile.centers))
 
     # Assess weaker tracks against stronger, supported tracks. Separate ridges
@@ -396,7 +479,8 @@ def verify_candidates(original, labels, table, centerlines, settings, *, bright=
         neighbors = profile.neighbors | set(overlaps.get(fiber_id, ()))
         if settings.exclude_halos and _between_fibers(profile, neighbors & anchors.keys(), profiles, anchors, sign):
             result.update(verification_status='low', verification_reason='No independent ridge between neighboring fibers',
-                          verification_confidence=min(result['verification_confidence'], settings.exclusion_confidence))
+                          verification_measurement_supported=False,
+                          verification_confidence=min(result['verification_confidence'] or 0, settings.exclusion_confidence))
             continue
         for other_id in sorted(neighbors & anchors.keys(), key=lambda fid: (-profiles[fid].strength, fid)):
             other = profiles[other_id]
@@ -432,7 +516,8 @@ def verify_candidates(original, labels, table, centerlines, settings, *, bright=
             else:
                 continue
             result.update(verification_status='low', verification_reason=f'{reason};No independent fiber structure',
-                          verification_confidence=min(result['verification_confidence'],
+                          verification_measurement_supported=False,
+                          verification_confidence=min(result['verification_confidence'] or 0,
                                                       round(settings.exclusion_confidence * .65, 1)))
             break
         if (profile.can_anchor and profile.strength >= .02
@@ -445,6 +530,34 @@ def verify_candidates(original, labels, table, centerlines, settings, *, bright=
 def with_evidence(table, evidence):
     values = pd.DataFrame([evidence[int(fid)] for fid in table.fiber_id], columns=FIELDS, index=table.index)
     return table.drop(columns=list(FIELDS), errors='ignore').join(values)
+
+
+def current_evidence(analysis, settings):
+    """Evidence versions are separate from the identity of persisted review masks."""
+    return (analysis.parameters.get('verification_version') == VERIFICATION_VERSION
+            and analysis.parameters.get('verification_settings') == settings.parameters()
+            and set(FIELDS).issubset(analysis.table.columns))
+
+
+def verification_gate(row, *, enabled=True):
+    """Resolve automatic and manual eligibility from explicit, complete measurements."""
+    status = row.get('verification_status')
+    reason = row.get('verification_reason')
+    reason = reason if isinstance(reason, str) and reason else 'Original-image verification measurements are unavailable'
+    score = row.get('verification_confidence')
+    if enabled and isinstance(status, str) and status == 'low' and isinstance(score, Real) and 0 <= score <= 100:
+        return 'low', False, reason
+    required = {'confidence': 100, 'contrast': 1, 'evidence': 1, 'ridge_support': 1, 'cross_section_support': 1}
+    samples = row.get('verification_cross_section_samples')
+    if (not enabled or not isinstance(status, str) or status not in ('high', 'intermediate')
+            or not all(isinstance(row.get('verification_' + field), Real)
+                       and 0 <= row['verification_' + field] <= limit for field, limit in required.items())
+            or not isinstance(samples, Real) or not np.isfinite(samples) or samples < 3):
+        return 'unavailable', False, reason
+    supported = row.get('verification_measurement_supported') is True
+    if status == 'high' and not supported:
+        return 'unavailable', False, reason
+    return status, supported, reason
 
 
 def verification_counts(table):

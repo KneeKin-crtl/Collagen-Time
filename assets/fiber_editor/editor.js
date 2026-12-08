@@ -199,7 +199,7 @@ function updateMetadata(){
   $('measurement').hidden=!showMeasurement;
   $('measurement').textContent=showMeasurement?
     `Fiber ${selected.fiber_id} · Length ${format(selected.length_um)} · Approx. mean diameter ${format(selected.mean_diameter_um)} · ${selected.diameter_samples} diameter samples${selected.centerline_locked?' · Centerline locked':''}${sampleNote}${selected.shape_details?' · '+selected.shape_details:''}`:'';
-  const showEvidence=showMeasurement && selected.verification_status!=='disabled';
+  const showEvidence=showMeasurement;
   $('verification').hidden=!showEvidence;
   if(showEvidence){
     const quality=selected.verification;
@@ -207,10 +207,37 @@ function updateMetadata(){
     const confidence=quality.confidence===null?'unavailable':quality.confidence.toFixed(1)+'/100';
     const reason=selected.verification_reason;
     const category=selected.locked_exclusion || selected.morphology_excluded?'Automatically excluded':
-      selected.verification_status==='intermediate' || selected.needs_review?'Requires review':'Eligible for review';
+      selected.verification_status!=='high' || selected.needs_review?'Requires review':'Eligible for review';
     $('verification').textContent=`${category} · Original image confidence ${confidence} · Local contrast ${percentage(quality.contrast)} · Centerline evidence ${percentage(quality.evidence)} · Ridge alignment ${percentage(quality.ridge_support)}${reason?' · '+reason:''}`;
   }else $('verification').textContent='';
+  if(state.diagnostics)showDiagnostics(showMeasurement?selected:null);
   points();controls();height();
+}
+function showDiagnostics(obj){
+  const target=$('diagnostic-evidence');
+  if(!obj){target.textContent='Select a detection in the image or enter its ID.';return;}
+  const method=args.analysis_method, seg=method.segmentation;
+  const bounds=assets.reviewBounds.get(obj.fiber_id);
+  const quality=obj.verification;
+  const percent=value=>value==null?'unavailable':(100*value).toFixed(1)+'%';
+  const quantity=value=>value==null?'unavailable':Number(value.toPrecision(5))+' µm';
+  const detection=obj.source==='manual'?'Saved manual mask or correction':
+    `${seg.method||seg.type||'Recorded'} segmentation (${seg.bright?'bright':'dark'} polarity), smoothing ${method.smoothing_px} px`;
+  const basis=obj.automatic_reason?.replaceAll(';',' · ') ||
+    (obj.automatic_decision==='accepted'?'Original-image verification and measurement criteria passed':obj.verification_reason);
+  const measurementReason=obj.accepted?'Eligible':
+    obj.accept_block_message||obj.locked_exclusion||obj.reason||basis||'Awaiting review';
+  target.textContent=[
+    `Object ${obj.fiber_id} · ${detection}`,
+    `Mask bounds in original pixels: ${bounds?.join(', ')||'unavailable'} · Mask area: ${obj.area_px} px`,
+    `Threshold pixels: ${obj.threshold_px??'unavailable'} · Morphology additions: ${obj.morphology_px??'unavailable'}`,
+    `Verification score: ${quality.confidence==null?'unavailable':quality.confidence.toFixed(1)+'/100'} · Local contrast: ${percent(quality.contrast)}`,
+    `Ridge alignment: ${percent(quality.ridge_support)} · Centerline support: ${percent(quality.evidence)} · Local cross-sections: ${percent(quality.cross_section_support)} (${quality.cross_section_samples??0}/${quality.samples??0} compared)`,
+    `Length: ${quantity(obj.length_um)} · Approx. diameter: ${quantity(obj.mean_diameter_um)} · Endpoints: ${obj.endpoints.length}`,
+    `Classifier: ${method.classifier==='baseline'?'baseline rules':method.classifier.slice(0,12)} · Suggestion: ${obj.classifier_suggestion||'unavailable'} · Verification version: ${method.verification_version??'unavailable'}`,
+    `Automatic decision: ${obj.automatic_decision?.replaceAll('_',' ')||'unavailable'}${basis?' · '+basis:''}`,
+    `Saved human decision: ${obj.manual||'unreviewed'} · Included in measurements: ${obj.accepted?'yes':'no'} · ${measurementReason}`,
+  ].join('\n');
 }
 function updateLengthDistribution(measured){
   if(!$('length-distribution').open)return;
@@ -613,8 +640,18 @@ $('correctionUndo').onclick=()=>moveHistory('undo');$('correctionRedo').onclick=
 $('clickMode').onchange=e=>{state.clickMode=e.target.value;controls();};
 $('shortcuts').onchange=e=>{state.shortcuts=e.target.checked;};
 $('diagnostics').onchange=e=>{
-  state.diagnostics=e.target.checked;controls();
+  state.diagnostics=e.target.checked;
+  if(state.diagnostics)$('diagnostic-panel').open=true;
+  updateMetadata();
   $('click-log').textContent=JSON.stringify(state.trace||[],null,2);height();
+};
+$('diagnostic-search').onsubmit=e=>{
+  e.preventDefault();
+  const object=objects.get(Number($('diagnostic-id').value));
+  if(!ready || barrier() || state.mode!=='review')return;
+  if(!visible(object)){$('diagnostic-evidence').textContent='Object is unavailable in this view. Show all detections to inspect excluded objects.';height();return;}
+  state.exclusionNotice='';state.overlapIds=[];
+  inspect(object);
 };
 $('guided').onchange=e=>{
   state.guided=e.target.checked;state.reviewInitialized=false;state.inspected=null;state.exclusionNotice='';state.overlapIds=[];
@@ -729,6 +766,7 @@ originalCanvas.onclick=e=>{
   if(state.mode!=='review')return;
   const hit=hitTest(e,originalCanvas);
   if(!hit?.targets.length)return;
+  diagnostic('inspect',{surface:'original',image_xy:[hit.x,hit.y],fiber_id:hit.id});
   state.overlapIds=[];
   if(hit.targets.length>1)chooseOverlap(hit.targets);
   else selectForInspection(objects.get(hit.targets[0]));
@@ -761,12 +799,12 @@ canvas.onpointerup=e=>{
   state.exclusionNotice='';
   if(targets.length>1){chooseOverlap(targets);return;}
   const obj=objects.get(targets[0]);
-  if(!editable() || e.shiftKey){if(obj)selectForInspection(obj);return;}
   diagnostic('click',{button,mode:state.mode,client_xy:[e.clientX,e.clientY],image_xy:[x,y],
     fiber_id:id,approved_before:obj?.approved??false});
+  if(!editable() || e.shiftKey){if(obj)selectForInspection(obj);return;}
   if(obj?.locked_exclusion){
     state.exclusionNotice=`Fiber ${obj.fiber_id} · ${obj.locked_exclusion}`;
-    if(obj.verification_excluded)inspect(obj);
+    if(obj.verification_excluded || state.diagnostics)inspect(obj);
     status(state.exclusionNotice);return;
   }
   state.inspected=null;

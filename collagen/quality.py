@@ -33,6 +33,8 @@ def approval_block_details(row):
         parts.append('The mask intersects an explicitly excluded image region.')
     if 'border_truncated' in reasons:
         parts.append('The mask touches the image border and border exclusion is enabled.')
+    if row.get('verification_gate_status') in ('unavailable', 'intermediate') and row.get('verification_gate_reason'):
+        parts.append(str(row['verification_gate_reason']).replace(';', '. ') + '.')
     if 'superseded_by_manual_outline' in reasons:
         parts.append('A newer manual outline owns this region.')
     if not parts:

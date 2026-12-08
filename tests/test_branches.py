@@ -308,6 +308,38 @@ def test_closing_recovers_single_component_hole_without_connecting_neighbors():
     assert ThresholdSegmenter(closing_radius=3).apply_morphology(mask)[16, 20]
 
 
+def test_closing_keeps_open_gap_and_reopens_an_older_review(tmp_path):
+    mask = np.zeros((90, 100), bool)
+    mask[18:60, 23:28] = True
+    mask[18:60, 33:38] = True
+    mask[55:60, 23:38] = True
+    mask[69:77, 48:92] = True
+    image = np.where(mask, 80, 180).astype(np.uint8)
+    baseline = analyze(image, .02, segmenter=ThresholdSegmenter(bright=False, closing_radius=4))
+    assert not baseline.mask[30:49, 28:33].any()
+    assert baseline.table.candidate_morphology_added_px.sum() == 0
+    legacy = analyze(image, .02, segmenter=ThresholdSegmenter(bright=False, closing_radius=4, preserve_open_gaps=False))
+    assert legacy.mask[30:49, 28:33].all()
+    assert legacy.table.candidate_morphology_added_px.sum() > 0
+    store = FeedbackStore(tmp_path)
+    older = ReviewSession(legacy, store, 'closing.tiff', filters=SelectionFilters())
+    older.correct(1, 'rejected', 'training')
+    older.refresh()
+    path = np.asarray(older.correction_preview(2)['sections'][0])
+    tail = np.flatnonzero(path[:, 0] > 80)
+    fid = older.correct_sections(2, [[0, int(tail.min()), int(tail.max())+1]], 'training', 'old-trim')
+    older.refresh()
+    older.lock_centerline(fid, True, 'old-lock')
+    older.refresh()
+    reopened = ReviewSession(baseline, store, 'closing.tiff', filters=SelectionFilters())
+    assert reopened.analysis_key == older.analysis_key
+    assert reopened.result.parameters['retained_saved_segmentation']
+    assert reopened.result.table.set_index('fiber_id').loc[1, 'manual_classification'] == 'rejected'
+    assert reopened.correction_preview(fid) == older.correction_preview(fid)
+    assert reopened.correction_preview(fid)['centerline_locked']
+    np.testing.assert_array_equal(reopened.result.labels, older.result.labels)
+
+
 def test_width_cv_requires_review_with_sufficient_samples():
     image = np.full((100, 160), 180, np.uint8)
     image[30:39, 15:141] = 45
