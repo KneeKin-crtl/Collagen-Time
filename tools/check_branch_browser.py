@@ -328,10 +328,15 @@ def persistent_cleanup(browser, url, root, network_latency_ms):
     select_original(90, 72, fid)
     expect(measurement).to_contain_text('Centerline locked')
     assert paths(fid) == [saved_path] and original.evaluate('c=>c.toDataURL()') == source_pixels
+    # Diameter samples can cover the centerline at this pixel. Isolate the
+    # centerline layer, then restore the usual review display.
+    checks.editor_control(frame, '#showSamples').uncheck()
     for layer in ('#original-locator', '#outline-preview'):
         x, y = saved_path[len(saved_path)//2]
         rgba = frame.locator(layer).evaluate('(c,[x,y])=>Array.from(c.getContext("2d").getImageData(x,y,1,1).data)', [x, y])
         assert rgba[1] > 200 and rgba[2] > 200 and rgba[3] > 0, rgba
+    checks.editor_control(frame, '#showSamples').check()
+    checks.close_editor_options(frame)
     tool('Fiber Correction Mode').click()
     tool('Unlock Centerline').click()
     expect(tool('Lock Centerline')).to_be_enabled()
