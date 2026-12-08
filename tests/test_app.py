@@ -45,10 +45,14 @@ def widget(app, kind, label):
     return next(w for w in getattr(app, kind) if w.label == label)
 
 
+def analysis_summary(app):
+    return json.loads(next(e for e in app.json if '"accepted_isolated_count"' in e.value).value)
+
+
 def submit(app, calibration=.5, bright=True):
     widget(app, 'number_input', 'Calibration (µm/pixel)').set_value(calibration)
     widget(app, 'checkbox', 'Bright fibers on dark background').set_value(bright)
-    widget(app, 'button', 'Analyze image').click().run(timeout=30)
+    widget(app, 'button', 'Run Analysis').click().run(timeout=30)
     return app
 
 
@@ -135,12 +139,12 @@ def test_scale_bar_proposal_requires_confirmation_and_preserves_candidates(uploa
     assert not app.dataframe
     widget(app, 'selectbox', 'Scale-bar review').set_value('No exclusion needed (reviewed)')
     submit(app, .2, bright=False)
-    assert json.loads(app.json[0].value)['accepted_isolated_count'] == 2
+    assert analysis_summary(app)['accepted_isolated_count'] == 2
     widget(app, 'selectbox', 'Scale-bar review').set_value('Exclude rectangle')
     submit(app, .2, bright=False)
     assert not app.exception
     assert not app.error
-    assert json.loads(app.json[0].value)['accepted_isolated_count'] == 1
+    assert analysis_summary(app)['accepted_isolated_count'] == 1
     assert len(app.dataframe[0].value) == 2
     assert app.dataframe[0].value.excluded_region.sum() == 1
 
@@ -163,7 +167,7 @@ def test_app_imagej_report_with_missing_and_unmatched_measurements(uploads):
     app = submit(AppTest.from_file(APP).run(timeout=30), calibration=1.)
     assert not app.exception
     assert not app.error
-    counts = json.loads(app.json[1].value)
+    counts = json.loads(next(e for e in app.json if '"matched_count"' in e.value).value)
     assert counts['matched_count'] == 2
     assert counts['accepted_matched_count'] == 1
     assert counts['review_required_matched_count'] == 1
@@ -202,7 +206,7 @@ def test_primary_overlay_and_lazy_details_follow_actual_counts(uploads):
         app = submit(AppTest.from_file(APP).run(timeout=30))
         assert not app.exception
         assert not app.error
-        counts = json.loads(app.json[0].value)
+        counts = analysis_summary(app)
         assert counts['accepted_isolated_count'] == 1
         assert counts['review_required_count'] == 1
         assert len(app.main.get('image')) == 0
@@ -234,7 +238,7 @@ def test_primary_overlay_and_lazy_details_follow_actual_counts(uploads):
         assert len(details.get('image')) == 4
         assert len(app.main.get('image')) == 4
         assert len(app.main.get('component_instance')) == 1  # interactive primary plus four stages
-        assert json.loads(app.json[0].value) == counts
+        assert analysis_summary(app) == counts
         assert app.dataframe[0].value.equals(before)
         assert geometry.call_count == 1
         app.session_state['fiber_details'] = False
@@ -319,7 +323,7 @@ def test_manual_buttons_update_csv_counts_restore_on_reopen_and_undo(uploads):
         assert app.dataframe[0].value.classification.tolist()==['rejected']
         args=json.loads(app.main.get('component_instance')[0].proto.json_args)
         assert args['fiber_id_labels']==[]
-        assert json.loads(app.json[0].value)['accepted_measurement_count']==0
+        assert analysis_summary(app)['accepted_measurement_count']==0
         assert 'archive' not in app.session_state
         assert geometry.call_count==1
         reopened=submit(AppTest.from_file(APP).run(timeout=30))
@@ -329,7 +333,7 @@ def test_manual_buttons_update_csv_counts_restore_on_reopen_and_undo(uploads):
         args=json.loads(reopened.main.get('component_instance')[0].proto.json_args)
         assert [i['fiber_id'] for i in args['fiber_id_labels']]==[1]
         assert reopened.dataframe[0].value.length_um.iloc[0]==length
-        assert json.loads(reopened.json[0].value)['accepted_measurement_count']==1
+        assert analysis_summary(reopened)['accepted_measurement_count']==1
         assert geometry.call_count==1
 
 
@@ -469,7 +473,7 @@ def test_physical_filters_change_eligibility_without_geometry_or_image_encoding(
         widget(app,'number_input','Minimum reliable mean width (pixels)').set_value(100.)
         submit(app,calibration=.01)
         assert app.dataframe[0].value.selection_category.tolist()==['too_small']
-        assert json.loads(app.json[0].value)['accepted_measurement_count']==0
+        assert analysis_summary(app)['accepted_measurement_count']==0
         assert app.session_state['review_context']!=context
         assert not widget(app,'button','Mark accepted').disabled
         key = app.session_state['_active_review'].analysis_key
@@ -506,9 +510,9 @@ def test_ambiguous_approval_reports_actual_geometry_and_offers_existing_outline(
     row=app.dataframe[0].value.iloc[0]
     assert row.manual_classification=='accepted' and not row.included_in_measurement_statistics
     assert np.isnan(row.length_um) and np.isnan(row.mean_diameter_um)
-    assert 'Fiber 1 manually accepted. Excluded from measurements.' in app.success[0].value
-    assert 'crossing or branching geometry' in app.success[0].value
     args=json.loads(app.main.get('component_instance')[0].proto.json_args)
+    assert 'Fiber 1 manually accepted. Excluded from measurements.' in args['message']
+    assert 'crossing or branching geometry' in args['message']
     obj=args['objects'][0]
     assert obj['can_outline'] and not obj['can_accept'] and not obj['accepted']
     assert obj['approved']
@@ -546,12 +550,12 @@ def test_app_boundary_margin_reanalyzes_and_removes_candidate_from_review(upload
     app = submit(AppTest.from_file(APP).run(timeout=30))
     assert app.dataframe[0].value.fiber_id.tolist() == [1, 2]
     widget(app, 'number_input', 'Boundary exclusion margin (pixels)').set_value(2)
-    widget(app, 'button', 'Analyze image').click().run(timeout=30)
+    widget(app, 'button', 'Run Analysis').click().run(timeout=30)
     assert not app.exception and not app.error
     assert app.dataframe[0].value.fiber_id.tolist() == [2]
     assert app.dataframe[1].value.boundary_distance_px.tolist() == [2]
     assert widget(app, 'selectbox', 'Object ID').options == ['2']
-    assert json.loads(app.json[0].value)['boundary_excluded_count'] == 1
+    assert analysis_summary(app)['boundary_excluded_count'] == 1
 
 
 def test_live_minimum_length_reuses_calibration_and_geometry(uploads):
@@ -567,7 +571,7 @@ def test_live_minimum_length_reuses_calibration_and_geometry(uploads):
         assert length.value == 200
         assert app.dataframe[0].value.fiber_id.tolist() == [2]
         assert widget(app, 'selectbox', 'Object ID').options == ['2']
-        assert json.loads(app.json[0].value)['length_excluded_count'] == 1
+        assert analysis_summary(app)['length_excluded_count'] == 1
         baseline = app.session_state['_baseline']
         length.set_value(0.).run(timeout=30)
         assert app.dataframe[0].value.fiber_id.tolist() == [1, 2]
@@ -575,7 +579,7 @@ def test_live_minimum_length_reuses_calibration_and_geometry(uploads):
         widget(app, 'number_input', 'Minimum Fiber Length (nm)').set_value(1000.).run(timeout=30)
         assert app.dataframe[0].value.empty
         assert widget(app, 'button', 'Mark accepted').disabled
-        assert json.loads(app.json[0].value)['length_excluded_count'] == 2
+        assert analysis_summary(app)['length_excluded_count'] == 2
         assert app.session_state['_baseline'] is baseline and geometry.call_count == 1
 
 
@@ -584,16 +588,16 @@ def test_morphology_controls_and_reset_reuse_current_image(uploads):
 
     uploads['image'] = ('shapes.tiff', image_bytes(synthetic_shapes()))
     app = submit(AppTest.from_file(APP).run(timeout=30), calibration=.028)
-    assert json.loads(app.json[0].value)['morphology_excluded_count'] == 2
+    assert analysis_summary(app)['morphology_excluded_count'] == 2
     baseline = app.session_state['_baseline']
     widget(app, 'checkbox', 'Automatic dot-like structure exclusion').uncheck().run(timeout=30)
     assert app.session_state['_baseline'] is baseline
-    assert json.loads(app.json[0].value)['morphology_excluded_count'] == 1
+    assert analysis_summary(app)['morphology_excluded_count'] == 1
     widget(app, 'checkbox', 'Automatic non-fibrous structure exclusion').uncheck().run(timeout=30)
-    assert json.loads(app.json[0].value)['morphology_excluded_count'] == 0
+    assert analysis_summary(app)['morphology_excluded_count'] == 0
     widget(app, 'checkbox', 'Automatic image-border exclusion').uncheck().run(timeout=30)
-    assert json.loads(app.json[0].value)['boundary_excluded_count'] == 0
+    assert analysis_summary(app)['boundary_excluded_count'] == 0
     widget(app, 'button', 'Reset morphology defaults').click().run(timeout=30)
     assert not app.exception and not app.error
-    summary = json.loads(app.json[0].value)
+    summary = analysis_summary(app)
     assert summary['boundary_excluded_count'] == 1 and summary['morphology_excluded_count'] == 2

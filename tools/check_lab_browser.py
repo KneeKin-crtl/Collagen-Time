@@ -31,7 +31,7 @@ def interactions(browser,url,root,output,network_latency_ms=0):
         expect(app).to_have_attribute('data-test-connection-state','CONNECTED',timeout=30000)
         expect(app).to_have_attribute('data-test-script-state','notRunning',timeout=30000)
     idle()
-    page.get_by_role('heading',name='Ready for your next microscope image',exact=True).wait_for()
+    page.get_by_role('heading',name='Open a microscope image',exact=True).wait_for()
     logo=page.get_by_role('img',name='Collagen Fiber Analyzer custom logo',exact=True)
     expect(logo).to_be_visible()
     logo.evaluate('async img=>{if(!img.complete)await img.decode();}')
@@ -48,7 +48,9 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     assert app.evaluate('e=>getComputedStyle(e).backgroundColor')=='rgb(247, 248, 246)'
     page.screenshot(path=str(output/'empty-workspace.png'),full_page=True)
     # Every existing setting remains available; opening sections must not submit.
-    page.get_by_text('Morphological Processing',exact=True).click()
+    expect(page.locator('.st-key-advanced-settings')).to_be_hidden()
+    checks.open_settings(page, 'Thresholding')
+    checks.open_expander(page, 'Morphological Processing')
     page.get_by_text('Fiber selection and measurement eligibility',exact=True).click()
     expected_controls={
         'spinbutton':['Calibration (µm/pixel)','Local threshold block size (odd)','Gaussian sigma (pixels)',
@@ -79,12 +81,13 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     page.locator('input[type=file]').first.set_input_files(str(long_image))
     page.locator('.st-key-loaded-image-'+sha).wait_for()
     idle()
+    checks.open_settings(page, 'Advanced Settings — Image Regions')
     for label in ('Exclusion left','Exclusion top','Exclusion right','Exclusion bottom'):
         expect(page.get_by_role('spinbutton',name=label,exact=True)).to_be_visible()
     calibration=page.get_by_role('spinbutton',name='Calibration (µm/pixel)',exact=True)
     calibration.fill('.5');calibration.press('Tab')
     page.get_by_text('Bright fibers on dark background',exact=True).click()
-    page.get_by_role('button',name='Analyze image',exact=True).click()
+    page.get_by_role('button',name='Run Analysis',exact=True).click()
     frame=page.frame_locator('iframe[title*="fiber_editor"]')
     canvas=frame.locator('#image')
     def saved():
@@ -101,12 +104,52 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     canvas.wait_for(state='visible',timeout=30000);saved()
     def cards(values):
         for key,value in values.items():
-            expect(page.locator(f'[data-summary-field="{key}"] dd')).to_have_text(str(value))
-    cards(dict(candidate_count=3,manual_reviewed_count=0,accepted_measurement_count=2,review_required_count=1))
+            if key == 'manual_reviewed_count':
+                expect(frame.locator('#manual-progress')).to_have_js_property('value',value)
+            else:
+                expect(frame.locator(f'[data-summary-field="{key}"] dd')).to_have_text(str(value))
+    cards(dict(candidate_count=3,manual_reviewed_count=0,accepted_measurement_count=2))
     for name in ('Review controls','Classification controls','History controls','Display controls'):
         expect(frame.get_by_role('group',name=name,exact=True)).to_be_visible()
     assert frame.locator('body').evaluate('e=>getComputedStyle(e).backgroundColor')=='rgb(247, 248, 246)'
     source_pixels=frame.locator('#original-image').evaluate('c=>c.toDataURL()')
+    expect(canvas).to_have_attribute('data-ids-visible', 'false')
+    assert frame.locator('#showArtifacts').is_checked() is False
+    review_context=canvas.get_attribute('data-review-context')
+    view=frame.get_by_role('combobox', name='Image view', exact=True)
+    assert frame.locator('.scale-bar').first.inner_text().endswith(('µm', 'nm'))
+    view.select_option('overlay')
+    expect(frame.locator('#original-panel')).to_be_hidden()
+    opacity=checks.editor_control(frame, '#opacity')
+    opacity.fill('0')
+    assert canvas.evaluate('c=>c.toDataURL()')==source_pixels
+    opacity.fill('80')
+    view.select_option('original')
+    expect(canvas).to_be_hidden()
+    assert frame.locator('#original-image').evaluate('c=>c.toDataURL()')==source_pixels
+    view.select_option('compare')
+    frame.locator('#fullscreen').click()
+    expect(frame.locator('#fullscreen')).to_have_attribute('aria-pressed', 'true')
+    frame.locator('#fullscreen').click()
+    expect(frame.locator('#fullscreen')).to_have_attribute('aria-pressed', 'false')
+    frame.locator('#outline').click()
+    expect(frame.locator('#accept')).to_be_hidden()
+    canvas.click(position={'x': 25, 'y': 25})
+    draft=canvas.evaluate('()=>state.points.slice()')
+    assert len(draft)==1
+    for stage in ('Image Setup','Fiber Detection','Results & Export','Review & Correction'):
+        checks.open_stage(page, stage)
+        idle()
+    expect(frame.locator('#mode-label')).to_contain_text('Outline mode')
+    assert canvas.evaluate('()=>state.points.slice()')==draft
+    frame.locator('#clear').click()
+    frame.locator('#return-review').click()
+    page.locator('.st-key-settings-mode').get_by_text('Basic',exact=True).click()
+    expect(page.locator('.st-key-advanced-settings')).to_be_hidden()
+    checks.open_settings(page, 'Thresholding')
+    expect(page.get_by_role('checkbox',name='Bright fibers on dark background',exact=True)).to_be_checked()
+    expect(canvas).to_have_attribute('data-review-context',review_context)
+    assert frame.locator('#original-image').evaluate('c=>c.toDataURL()')==source_pixels
     preset=page.get_by_role('combobox',name='Fiber Verification',exact=True)
     expect(preset).to_have_value('Balanced')
     for mode in ('Lenient','Strict'):
@@ -116,17 +159,19 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     reevaluate=page.get_by_role('button',name='Reevaluate fiber verification',exact=True)
     expect(reevaluate).to_be_enabled()
     checks.choose_streamlit_option(page, 'Expected contrast polarity', 'Dark fibers')
-    cards(dict(candidate_count=3,manual_reviewed_count=0,accepted_measurement_count=0,review_required_count=3))
+    cards(dict(candidate_count=3,manual_reviewed_count=0,accepted_measurement_count=0))
     saved()
+    checks.open_expander(page, 'Analysis summary details')
     expect(page.get_by_text('Original image verification · 2 automatically excluded · 0 awaiting review',exact=True)).to_be_visible()
+    checks.enable_legacy_layers(frame)
     original=frame.locator('#original-image')
     scale=original.evaluate('c=>c.getBoundingClientRect().width/c.width')
     original.click(position=dict(x=50*scale,y=75*scale))
     expect(canvas).to_have_attribute('data-inspected-fiber-id','2')
     expect(frame.locator('#original-locator')).to_have_attribute('data-fiber-id','2')
     expect(frame.locator('#selected')).to_contain_text('Fiber 2: automatically excluded')
+    checks.editor_control(frame, '#diagnostics').check()
     expect(frame.locator('#verification')).to_contain_text('Local contrast 0.0%')
-    frame.locator('#diagnostics').check()
     frame.get_by_role('spinbutton',name='Inspect object ID').fill('2')
     frame.get_by_role('button',name='Inspect',exact=True).click()
     diagnostic=frame.locator('#diagnostic-evidence')
@@ -135,26 +180,27 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     expect(diagnostic).to_contain_text('Included in measurements: no')
     expect(diagnostic).to_contain_text('Ridge alignment: unavailable')
     evidence=diagnostic.text_content()
-    frame.locator('#zoom').fill('250')
+    checks.editor_control(frame, '#zoom').fill('250')
     expect(diagnostic).to_have_text(evidence)
     expect(canvas).to_have_attribute('data-inspected-fiber-id','2')
-    frame.locator('#zoom').fill('100')
+    checks.editor_control(frame, '#zoom').fill('100')
     reevaluate.click()
-    cards(dict(candidate_count=3,manual_reviewed_count=0,accepted_measurement_count=0,review_required_count=3))
+    cards(dict(candidate_count=3,manual_reviewed_count=0,accepted_measurement_count=0))
     expect(diagnostic).to_have_text(evidence)
-    frame.locator('#diagnostics').uncheck()
+    checks.editor_control(frame, '#diagnostics').uncheck()
     expect(frame.locator('#accept')).to_be_disabled()
-    assert canvas.evaluate('c=>Array.from(c.getContext("2d").getImageData(50,75,1,1).data)') == [244,162,159,255]
-    frame.locator('#showOverlay').uncheck()
+    assert canvas.evaluate('c=>Array.from(c.getContext("2d").getImageData(50,75,1,1).data)') == [153,162,170,255]
+    checks.editor_control(frame, '#showOverlay').uncheck()
     assert canvas.evaluate('c=>c.toDataURL()')==source_pixels
     expect(canvas).to_have_attribute('data-inspected-fiber-id','2')
-    frame.locator('#showOverlay').check()
+    checks.editor_control(frame, '#showOverlay').check()
     page.get_by_text('Hide automatically excluded detections',exact=True).click()
     expect(canvas).to_have_attribute('data-inspected-fiber-id','')
+    checks.open_expander(page, 'Analysis summary details')
     expect(page.get_by_text('Original image verification · 2 automatically excluded · 0 awaiting review',exact=True)).to_be_visible()
     page.get_by_role('button',name='Reset verification defaults',exact=True).click()
     expect(preset).to_have_value('Balanced')
-    cards(dict(candidate_count=3,manual_reviewed_count=0,accepted_measurement_count=2,review_required_count=1))
+    cards(dict(candidate_count=3,manual_reviewed_count=0,accepted_measurement_count=2))
     saved()
     expect(canvas).to_have_attribute('data-active-fiber-id','1')
     assert original.evaluate('c=>c.toDataURL()')==source_pixels
@@ -197,9 +243,11 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     scale=canvas.evaluate('c=>c.getBoundingClientRect().width/c.width')
     canvas.click(position=dict(x=50*scale,y=35*scale),button='right')
     saved()
-    cards(dict(candidate_count=3,manual_reviewed_count=1,accepted_measurement_count=1,review_required_count=2))
+    cards(dict(candidate_count=3,manual_reviewed_count=1,accepted_measurement_count=1))
+    checks.open_expander(page, 'Dataset role and classifier')
     expect(page.get_by_role('combobox',name='Dataset role for this image',exact=True)).to_be_disabled()
     assert frame.locator('#original-image').evaluate('c=>c.toDataURL()')==source_pixels
+    checks.open_stage(page, 'Results & Export')
     with page.expect_download() as downloaded:
         page.get_by_role('button',name='Download measurable accepted fibers CSV',exact=True).click()
     downloaded.value.save_as(output/'ui-measurements.csv')

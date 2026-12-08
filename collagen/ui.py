@@ -1,11 +1,22 @@
-"""Presentation helpers only; all displayed counts come from analysis summaries."""
+"""Streamlit presentation helpers for the fiber analysis workstation."""
 import base64
 from functools import lru_cache
-import html
 
+import numpy as np
+import pandas as pd
 import streamlit as st
 
 from .resources import asset_path
+
+SETUP = 'Image Setup'
+DETECTION = 'Fiber Detection'
+REVIEW = 'Review & Correction'
+RESULTS = 'Results & Export'
+STAGE_KEY = 'workflow-stage'
+
+
+def open_stage(stage):
+    st.session_state[STAGE_KEY] = stage
 
 
 @lru_cache(maxsize=1)
@@ -22,34 +33,49 @@ def logo_url():
 def laboratory_header():
     st.html('<style>'+style_sheet()+'</style>')
     with st.container(key='lab-header'):
-        st.html(f'<header class="lab-header"><img class="lab-logo" src="{logo_url()}" '
-                'alt="Collagen Fiber Analyzer custom logo" width="42" height="42">'
-                '<div><h1>Collagen Fiber Analyzer</h1><p>Microscopy Review &amp; Measurement</p></div></header>')
-
-
-def summary_cards(summary):
-    # These are existing saved-result fields, not new presentation calculations.
-    cards=(('candidate_count','Total detections','', '<circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>'),
-           ('manual_reviewed_count','Reviewed objects','', '<path d="m4 12 5 5L20 6"/>'),
-           ('accepted_measurement_count','Measured fibers','accepted', '<circle cx="12" cy="12" r="9"/><path d="m7 12 3 3 7-7"/>'),
-           ('review_required_count','Excluded / review','excluded', '<circle cx="12" cy="12" r="9"/><path d="m8 8 8 8m0-8-8 8"/>'))
-    items=[]
-    for field,label,kind,icon in cards:
-        if field not in summary:
-            continue
-        value=html.escape(str(summary[field]))
-        svg=f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="1.5">{icon}</svg>'
-        url='data:image/svg+xml;base64,'+base64.b64encode(svg.encode()).decode('ascii')
-        items.append(f'<div class="{kind}" data-summary-field="{field}"><dt><img src="{url}" alt="" aria-hidden="true">{label}</dt><dd>{value}</dd></div>')
-    st.html('<dl class="lab-summary" aria-label="Detection and review summary">'+''.join(items)+'</dl>')
+        brand, actions = st.columns([3, 2], vertical_alignment='center')
+        with brand:
+            st.html(f'<header class="lab-header"><img class="lab-logo" src="{logo_url()}" '
+                    'alt="Collagen Fiber Analyzer custom logo" width="34" height="34">'
+                    '<div><h1>Collagen Fiber Analyzer</h1><p>Microscopy review and measurement</p></div></header>')
+        with actions:
+            with st.container(key='header-actions', horizontal=True, horizontal_alignment='right'):
+                st.button('Open image', on_click=open_stage, args=(SETUP,), key='open-image')
+                st.button('Export results', on_click=open_stage, args=(RESULTS,), key='open-results',
+                          type='primary')
 
 
 def empty_workspace():
-    st.html('<section class="lab-empty" aria-label="Getting started"><div class="lab-kicker">Image workspace</div>'
-            '<h2>Ready for your next microscope image</h2>'
-            '<p>Use an original image and its verified calibration to begin.</p>'
-            '<ol><li>Upload an image</li><li>Set calibration and processing controls</li>'
-            '<li>Analyze, review and export</li></ol></section>')
+    st.info('Use the original microscope image and enter its verified calibration under Analysis settings.')
+
+
+def quantitative_summary(measurable):
+    """Display statistics for the same eligible rows used by the measurement export."""
+    st.metric('Measurable fibers', len(measurable))
+    if measurable.empty:
+        st.info('No fibers currently meet the measurement criteria.')
+        return
+    columns = st.columns(2)
+    for column, field, label in zip(columns, ('length_um', 'mean_diameter_um'),
+                                    ('Length (µm)', 'Approximate diameter (µm)')):
+        values = measurable[field].dropna()
+        with column:
+            st.markdown(f'**{label}**')
+            if values.empty:
+                st.caption('No measured values.')
+                continue
+            metrics = st.columns(3)
+            for cell, title, value in zip(metrics, ('Mean', 'Median', 'Sample SD'),
+                                          (values.mean(), values.median(), values.std())):
+                cell.metric(title, f'{value:.4g}' if pd.notna(value) else '—')
+            counts, edges = np.histogram(values, bins=min(16, max(1, int(np.sqrt(len(values))))))
+            if values.min() == values.max():
+                labels = [f'{values.iloc[0]:.5g}']
+            else:
+                labels = [f'{index + 1}. {left:.5g}–{right:.5g}'
+                          for index, (left, right) in enumerate(zip(edges[:-1], edges[1:]))]
+            st.bar_chart(pd.DataFrame({'Range (µm)': labels, 'Fibers': counts}), x='Range (µm)',
+                         y='Fibers', sort=False, color='#3D7566', height=205)
 
 
 def measurement_table(table):

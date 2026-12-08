@@ -9,8 +9,8 @@ create different instances, as before.
 
 ## Configure selection
 
-Open **Fiber selection and measurement eligibility** in the analysis controls,
-then select **Analyze image** to apply the submitted settings. **Minimum Fiber
+Open **Fiber selection and measurement eligibility** under **Advanced** in Analysis settings,
+then select **Run Analysis** to apply the submitted settings. **Minimum Fiber
 Length (nm)** and **Original Image Verification** update the current results live.
 
 | Setting | Initial value | Meaning |
@@ -31,9 +31,8 @@ You can lower the minimum below 200 nm for other use cases. A trace with a
 length equal to the cutoff passes this screen. Length uses the existing weighted
 skeleton path, converted from pixels using the original image calibration.
 Changing the cutoff reuses those measurements and reapplies eligibility.
-Short exclusions cannot be accepted or rejected manually. Use **Show short
-excluded fibers in red** to toggle their red masks independently of the saved
-data. The summary records their count, and `length_exclusions.csv` records the
+Short exclusions cannot be accepted or rejected manually. Open **Overlay options**, enable **Automatically excluded artifacts**, and use
+**Show short excluded fibers** to toggle these masks. The summary records their count, and `length_exclusions.csv` records the
 measured length and cutoff in nm. The per-fiber results, accepted dataset and
 measurement statistics omit these detections.
 

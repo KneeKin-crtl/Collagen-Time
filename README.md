@@ -19,7 +19,7 @@ python -m streamlit run app.py
 Enter the image's calibration in micrometers per pixel. Calibration must be isotropic; resample anisotropic acquisitions with appropriate calibration before analysis. No automatic inference from image metadata is performed. Uploaded pixels and exported originals retain their dimensions and bit depth. TIFF stacks are rejected rather than silently selecting a plane.
 
 Calibration starts blank for each original image. Enter the verified value, review
-the scale-bar/text region if proposed, and press **Analyze image**. The default
+the scale-bar/text region if proposed, and press **Run Analysis**. The default
 polarity is dark fibers on a lighter background. Parameter edits take effect on
 submission; existing results always reflect the last submitted settings.
 
@@ -44,30 +44,23 @@ Empty/corrupt image inputs produce validation errors rather than decoder traceba
 
 Choose bright or dark fibers, Otsu/manual/local thresholding, optional Gaussian smoothing, and optional opening/closing radii in pixels. Defaults disable morphology to avoid introducing merges. Inspect the mask for missed fibers and merged objects before interpreting measurements. Intensity normalization is global min/max and color images are converted to luminance; stain-specific color separation is not included.
 
-Each 8-connected foreground component receives a deterministic ID in that analysis. IDs are not stable across parameter changes. Components are candidates, not assumed individual fibers. Only components with one open, unbranched centerline, sufficient area, no border contact, and usable width samples count as accepted isolated fibers. Branched crossings, merges, cycles, and tiny objects remain in the table with flags. Boundary-truncated masks stay visible in red and appear in a separate exclusion log. A smooth end-to-end merge can be indistinguishable from a single fiber in a binary mask: automated flags cannot detect all merges. Review accepted objects too.
+Each 8-connected foreground component receives a deterministic ID in that analysis. IDs are not stable across parameter changes. Components are candidates, not assumed individual fibers. Only components with one open, unbranched centerline, sufficient area, no border contact, and usable width samples count as accepted isolated fibers. Branched crossings, merges, cycles, and tiny objects remain in the table with flags. Boundary-truncated masks are listed in a separate exclusion log. Enable automatic exclusions under Overlay options to inspect them. A smooth end-to-end merge can be indistinguishable from a single fiber in a binary mask: automated flags cannot detect all merges. Review accepted objects too.
 
 Skeleton edges use weights 1 for horizontal/vertical movement and sqrt(2) for diagonals. Redundant diagonal shortcuts across orthogonal corners are omitted. Accepted curved length is the sum of path edges multiplied by calibration. Ambiguous topology has missing length/width, rather than a misleading sum across branches. Border candidates may have partial measurements but are excluded from accepted statistics.
 
 Width is **twice the Euclidean distance to background at centerline pixels**, an approximation to manual perpendicular edge-to-edge diameter. Endpoint/junction neighborhoods are excluded using the larger of the configured radius and local distance-transform radius. Mean and population SD describe retained width samples, not uncertainty or between-fiber variability. Digital boundaries, skeleton bias, focus, stain, threshold choice, and curvature affect estimates. Length is between skeleton endpoints and does not include inferred end-cap extensions. Digital arc lengths have orientation-dependent bias.
 
-The results show **Original Microscope Image** on the left and **AI Fiber Analysis**
-on the right, with matching scale and aspect ratio. Narrow screens stack the views.
-Zoom and scrolling are shared so the same region stays aligned; only the analysis
-view accepts review clicks. The original preview retains decoded uint8/uint16 pixels
-without annotations, resizing or contrast changes. Other TIFF pixel types require
-a labeled browser display conversion; the original analysis/download pixels remain intact.
-
-The [Clean Research Lab interface](docs/research-lab-ui.md) groups settings and review
-tools, displays the original project graphic, and shows existing saved summary
-counts above the workspace. Raw summary data and detailed QC remain expandable.
-The presentation does not change scientific processing or saved review decisions.
+The [fiber analysis workstation](docs/research-lab-ui.md) provides Image Setup,
+Fiber Detection, Review & Correction, and Results & Export. The review stage
+pairs the **Original Microscope Image** with the **Fiber Detection Overlay**.
+Both panes use the same coordinates, zoom, and calibration. The original preview
+retains decoded uint8/uint16 pixels. Other TIFF pixel types use a labeled browser
+display conversion while the original analysis and download pixels stay intact.
 
 Left-click the analysis image to accept the mask at that pixel. Right-click
 to reject it. Shift-click or click the original pane for inspection. At a pixel
 shared by recorded masks, choose the fiber ID before applying a decision.
-The selected mask has a blue outline. Light green and light red show
-automatic decisions, dark green and dark red show manual decisions, and yellow
-marks fibers requiring review. The viewer gives the fiber ID when a correction
+The selected mask has a cyan outline. Green marks acceptance, amber marks pending review, muted red marks manual rejection, and gray marks automatic exclusions when visible. The viewer gives the fiber ID when a correction
 is saved. [Review controls](docs/active-fiber-review.md)
 
 With **Guided review**, toolbar and A/R keyboard decisions advance to the next
@@ -76,11 +69,10 @@ unreviewed fiber. Direct image decisions keep the clicked fiber selected.
 fibers** count and black ID callouts use measurement eligibility. The audit
 records human labels independently. [Review states and exports](docs/approval-highlights.md)
 
-Use **Fiber Correction Mode** to inspect terminal arms and remove an unsupported
+Use **Correct** to inspect terminal arms and remove an unsupported
 branch from a retained mask. The corrected version returns to manual review.
 [Branch correction and width review](docs/branch-correction.md)
-The selected ID and decision appear above the images, and the Accept/Reject
-buttons name their target ID. The analysis pane shows the selected mask and
+The selected ID, decision and eligibility appear below the images. The Accept/Reject controls identify their target for assistive technology. The analysis pane shows the selected mask and
 trace, and the original pane marks the same source coordinates. **Show segmentation
 overlay** switches the analysis pane to source pixels for inspection. Clicking
 background in the analysis pane clears the toolbar target.
@@ -99,7 +91,7 @@ and manual overrides in `morphology_exclusions.csv`.
 **Original Image Verification** screens the original local intensity profile along
 each detected trace. High-confidence candidates continue through the existing
 eligibility checks, intermediate candidates go to manual review, and low-confidence
-candidates appear in red and stay out of the measurement results. Settings apply
+candidates stay out of the measurement results and can be shown with the automatic exclusions. Settings apply
 live, and the QC archive records per-ID evidence and reasons.
 [Original image verification settings and validation](docs/original-image-verification.md)
 The three-pixel default mean-width screen is configurable and does not establish
@@ -114,10 +106,10 @@ closing. Changing filters never reruns segmentation or centerline measurement.
 Each saved correction refreshes its object's color and ID visibility, including
 when the immediate provisional paint was missed. Approval cannot bypass
 measurement eligibility; an ineligible approved mask stays green with its reason
-and **NOT counted** status shown. The **Review mode / Outline mode** indicator
+and **Ineligible for measurements** status shown. The **Review mode / Outline mode** indicator
 always identifies whether a left-click approves a mask or adds an outline vertex.
 For an approved label whose mask has missing or branched geometry, the editor
-shows **NOT counted**, the available diagnostic details, and **Outline selected
+shows **Ineligible for measurements**, the available diagnostic details, and **Outline selected
 fiber**. Trace one separated boundary and save it to obtain measurements through
 the existing method. The outlined object gets a new ID; the original detection
 and its missing measurements remain in the audit dataset. Review mode resumes

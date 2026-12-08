@@ -28,13 +28,14 @@ def interactions(browser,url,root,output,network_latency_ms=0):
             time.sleep(.1)
         raise AssertionError(checks.editor_diagnostics(page))
     def open_image():
-        page.goto(url);page.get_by_text('Review ImageJ Excel workbook',exact=True).wait_for();idle()
+        page.goto(url);page.get_by_role('tab',name='Image Setup',exact=True).wait_for();idle()
         page.locator('input[type=file]').first.set_input_files(str(source))
         page.locator('.st-key-loaded-image-'+sha).wait_for(timeout=30000);idle()
         calibration=page.get_by_role('spinbutton',name='Calibration (µm/pixel)',exact=True)
         expect(calibration).to_have_value('');calibration.fill('.5');calibration.press('Tab')
+        checks.open_settings(page, 'Thresholding')
         page.get_by_text('Bright fibers on dark background',exact=True).click()
-        page.get_by_role('button',name='Analyze image',exact=True).click();saved();idle()
+        page.get_by_role('button',name='Run Analysis',exact=True).click();saved();idle()
     def save_reference(label, scope):
         revision=page.get_by_text(re.compile(r'^Saved reference revision: \d+ ·'))
         before=revision.inner_text().split(' ·',1)[0].rsplit(' ',1)[1]
@@ -53,11 +54,15 @@ def interactions(browser,url,root,output,network_latency_ms=0):
         result.value.save_as(output/name)
         return json.loads((output/name).read_text())
     def csv_rows(name):
+        checks.open_stage(page, 'Results & Export')
         with page.expect_download() as result:
             page.get_by_role('button',name='Download per-fiber review audit CSV',exact=True).click()
+        checks.open_stage(page, 'Review & Correction')
+        saved()
         result.value.save_as(output/name)
         with (output/name).open(newline='',encoding='utf-8') as file:return list(csv.DictReader(file))
     def click(x,y):
+        checks.close_editor_options(frame())
         canvas=frame().locator('#image');frame().locator('#viewport').scroll_into_view_if_needed()
         canvas.evaluate('''(c,p)=>{const v=c.parentElement,s=c.getBoundingClientRect().width/c.width;
             v.scrollLeft=Math.max(0,p[0]*s-v.clientWidth/2);v.scrollTop=Math.max(0,p[1]*s-v.clientHeight/2);}''',[x,y])
@@ -95,11 +100,11 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     page.get_by_role('textbox',name='Independent measurement source / ROI identifier',exact=True).fill('Analytical synthetic dimensions')
     save_reference('Configure independent reference outline', page)
     expect(frame().locator('#reference')).to_be_enabled()
-    frame().locator('#reference').click()
+    checks.editor_control(frame(), '#reference').click()
     expect(frame().locator('#mode-label')).to_contain_text('Independent reference mode')
     assert frame().locator('#image').evaluate('c=>c.toDataURL()')==original, 'Reference tracing must show unannotated source pixels.'
     expect(frame().locator('#accept')).to_be_disabled();expect(frame().locator('#reject')).to_be_disabled()
-    frame().locator('#zoom').fill('400')
+    checks.editor_control(frame(), '#zoom').fill('400')
     for p in ((700,350),(760,350),(760,360),(700,360)):click(*p)
     frame().locator('#image').focus();page.keyboard.press('Control+z')
     assert frame().locator('#image').evaluate('()=>state.points.length')==3
@@ -117,7 +122,7 @@ def interactions(browser,url,root,output,network_latency_ms=0):
     assert events()==before_events and csv_rows('after-outline.csv')==before
     assert frame().locator('#image').evaluate('c=>c.toDataURL()')==decision_pixels
     assert frame().locator('#original-image').evaluate('c=>c.toDataURL()')==original
-    frame().locator('#zoom').fill('100')
+    checks.editor_control(frame(), '#zoom').fill('100')
     page.screenshot(path=str(output/'scientific-reference-workflow.png'),full_page=True)
     bad={**drawn,'image_key':'0'*64};bad_path=root/'wrong-reference.json';bad_path.write_text(json.dumps(bad))
     uploader=page.get_by_test_id('stFileUploader').filter(has_text='Import independently reviewed reference JSON')

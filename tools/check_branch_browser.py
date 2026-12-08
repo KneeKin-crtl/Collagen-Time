@@ -25,6 +25,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     calibration = page.get_by_role('spinbutton', name='Calibration (µm/pixel)', exact=True)
     calibration.fill('.02')
     calibration.press('Tab')
+    checks.open_settings(page, 'Thresholding')
     checks.choose_streamlit_option(page, 'Threshold', 'hysteresis')
     low = page.get_by_role('spinbutton', name='Hysteresis low threshold', exact=True)
     low.fill('0')
@@ -32,7 +33,7 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     scale_bar = page.get_by_role('combobox', name='Scale-bar review', exact=True)
     if scale_bar.count():
         checks.choose_streamlit_option(page, 'Scale-bar review', 'No exclusion needed (reviewed)')
-    page.get_by_role('button', name='Analyze image', exact=True).click()
+    page.get_by_role('button', name='Run Analysis', exact=True).click()
     frame = page.frame_locator('iframe[title*="fiber_editor"]')
     button = frame.get_by_role('button', name='Fiber Correction Mode', exact=True)
     expect(button).to_be_enabled(timeout=30000)
@@ -99,10 +100,10 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     click(65.5, 30.5)
     click(106.5, 84.5, original_canvas)
     tool('Snip Fiber').click()
-    frame.locator('#zoom').fill('50')
+    checks.editor_control(frame, '#zoom').fill('50')
     click(83, 56, original_canvas)
     expect(status).to_contain_text('Fiber snipped')
-    frame.locator('#zoom').fill('400')
+    checks.editor_control(frame, '#zoom').fill('400')
     click(120, 54.5)
     expect(status).to_contain_text('Fiber snipped')
     assert canvas.evaluate('c => c.parentElement.scrollTop') > 0
@@ -158,10 +159,12 @@ def interactions(browser, url, root, output, network_latency_ms=0):
     click(85.5, 54.5)
     expect(status).to_contain_text('Fiber 3 manually accepted.')
     expect(canvas).to_have_attribute('data-pending-count', '0')
+    checks.open_stage(page, 'Results & Export')
     with page.expect_download() as download:
         page.get_by_role('button', name='Download measurable accepted fibers CSV', exact=True).click()
     with open(download.value.path(), encoding='utf-8', newline='') as stream:
         saved = {int(row['fiber_id']): row for row in csv.DictReader(stream)}
+    checks.open_stage(page, 'Review & Correction')
     assert set(saved) == {2, 3}
     assert 1.8 < float(saved[3]['length_um']) < 2.1
     assert float(saved[3]['mean_diameter_um']) > 0
@@ -197,6 +200,7 @@ def persistent_cleanup(browser, url, root, network_latency_ms):
 
     def analyze_at(value, upload=False):
         if upload:
+            checks.open_stage(page, 'Image Setup')
             page.locator('input[type=file]').first.set_input_files(str(source))
             page.get_by_text('Loaded image: curved-spur.tiff · 190 × 190 pixels', exact=True).wait_for()
             scale_bar = page.get_by_role('combobox', name='Scale-bar review', exact=True)
@@ -204,7 +208,7 @@ def persistent_cleanup(browser, url, root, network_latency_ms):
                 checks.choose_streamlit_option(page, 'Scale-bar review', 'No exclusion needed (reviewed)')
         calibration.fill(value)
         calibration.press('Tab')
-        page.get_by_role('button', name='Analyze image', exact=True).click()
+        page.get_by_role('button', name='Run Analysis', exact=True).click()
         expect(canvas).to_have_attribute('data-editor-ready', 'true', timeout=30000)
 
     def pixel_id(x, y):
@@ -228,8 +232,10 @@ def persistent_cleanup(browser, url, root, network_latency_ms):
         }''')
 
     def saved_rows():
+        checks.open_stage(page, 'Results & Export')
         with page.expect_download() as download:
             page.get_by_role('button', name='Download measurable accepted fibers CSV', exact=True).click()
+        checks.open_stage(page, 'Review & Correction')
         with open(download.value.path(), encoding='utf-8', newline='') as stream:
             return {int(row['fiber_id']): row for row in csv.DictReader(stream)}
 
@@ -287,6 +293,8 @@ def persistent_cleanup(browser, url, root, network_latency_ms):
     expect(measurement).to_contain_text('Length unavailable')
     tool('Cancel').click()
     assert mask_pixels(crossing_id) == crossing_pixels
+    checks.editor_control(frame, '#showArtifacts').check()
+    checks.close_editor_options(frame)
     canvas.click(position={'x': 5.5, 'y': 164.5})
     expect(status).to_contain_text('Excluded: Image Boundary Contact')
     assert pixel_id(5, 164) == border_id
