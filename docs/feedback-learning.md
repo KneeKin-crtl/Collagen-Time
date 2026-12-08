@@ -8,9 +8,9 @@ that every connected component is one fiber.
 ## Review an image
 
 1. Upload the original, enter its verified calibration, review scale-bar exclusion,
-   and select **Analyze image**.
+   and select **Run Analysis**.
 2. Before the first correction, choose **Training examples** or **Evaluation only**
-   for the whole image. Keep at least two independent images for evaluation. This
+   under **Dataset role and classifier** for the whole image. Keep at least two independent images for evaluation. This
    role locks after the first saved review and cannot be switched later.
 3. Left-click a highlighted object to accept; right-click to reject. Select
    **Left click toggles** to use the earlier interaction. A/R act on the selected
@@ -27,7 +27,7 @@ that every connected component is one fiber.
 
 Clicking a merged connected component selects that component, not an inferred
 individual fiber inside it. To isolate a fiber from a rejected merge, choose
-**Outline missed / merged fiber**, click around its actual boundary and select
+**Outline**, click around its actual boundary and select
 **Save outline**. Use Backspace to remove the last vertex or **Clear outline** to
 start again. Outlines must be simple polygons within the image, without repeated
 vertices. Existing accepted objects must be explicitly rejected before outlining
@@ -44,7 +44,7 @@ only for rows included in the measurement count. Match the printed number to the
 Objects excluded from measurements have no callout. A manual acceptance that
 fails measurement eligibility is highlighted green but retains its exclusion
 reason and unavailable measurements.
-The editor explicitly shows **approved (green); NOT counted** when this
+The editor explicitly shows **Ineligible for measurements** when this
 happens. Missing length/diameter, reliable-sample availability and the number of
 endpoints explain an ambiguous mask. **Outline selected fiber** focuses the
 selected object and starts the existing outline tool. Save one correctly traced
@@ -52,8 +52,7 @@ boundary to create a new measured ID and return to review mode. The original ID,
 mask, QC flags and correction history are retained; no missing measurement is
 filled merely to turn an object green.
 Callouts prefer nearby background and avoid each other when space permits; dense
-areas may still overlap. Zoom or uncheck **Show accepted fiber IDs** to inspect
-boundaries. This display toggle does not save a correction, change a measurement,
+areas may still overlap. Use **Overlay options** to show accepted fiber IDs, and zoom in to inspect boundaries. This display toggle does not save a correction, change a measurement,
 or remove IDs from downloaded annotated images.
 
 The website uses [calibrated selection filters](fiber-selection.md): `accepted_count`

@@ -14,9 +14,11 @@ from .review import ReviewSession
 from .id_labels import fiber_id_layout
 from .selection import select_baseline
 from .quality import approval_block_details, reviewable_candidates
-from .ui import summary_cards
 from .visualization import REVIEW_COLORS, REVIEW_OPACITY
 from .reference_ui import reference_panel, reference_payload, save_reference_outline
+
+WORKSPACE_COLORS = {**REVIEW_COLORS, 'automatic_rejected': (141, 152, 162),
+                    'manual_rejected': (179, 80, 79), 'needs_review': (218, 170, 60)}
 
 
 def request_review_selection(selected_key, request_key):
@@ -67,7 +69,8 @@ def comparison_editor(result, review=None, image_name='', **kwargs):
                             smoothing_px=result.parameters.get('sigma_px', 0),
                             classifier=result.parameters.get('review', {}).get('active_model', 'baseline'),
                             verification_version=result.parameters.get('verification_version')),
-                        review_colors=REVIEW_COLORS, review_opacity=REVIEW_OPACITY,
+                        review_colors=WORKSPACE_COLORS, review_opacity=REVIEW_OPACITY,
+                        calibration=result.parameters['calibration_um_per_px'],
                         source_image=dict(name=image_name or getattr(review,'image_name',''),
                             sha256=result.parameters.get('source_sha256',''),
                             width=int(result.original.shape[1]),height=int(result.original.shape[0])),
@@ -104,12 +107,11 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
         st.error(f'Manual review storage is unavailable: {error}. Baseline analysis remains available. Set COLLAGEN_FEEDBACK_DIR to a writable folder to enable saved review.')
         if filters is not None:
             baseline = select_baseline(baseline,filters)
-        summary_cards(baseline.summary)
-        with st.expander('Analysis summary details'):
-            st.json(baseline.summary)
         comparison_editor(baseline, image_name=image_name, review_enabled=False, key='baseline-comparison', default=None,
                           hide_auto_exclusions=hide_auto_exclusions,
                           message='Baseline results; saved manual review is unavailable.')
+        with st.expander('Analysis summary details'):
+            st.json(baseline.summary)
         return baseline
 
     key = review.analysis_key
@@ -134,9 +136,9 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
     if selected_key not in st.session_state or (policy_changed and selected not in ids):
         st.session_state[selected_key] = next_review_object(result.table, view_mode=view_mode) if guided else None
         request_review_selection(selected_key, selection_key)
-    summary_cards(result.summary)
+    workspace = st.container()
     role_locked = store.image_role(review.image_key)
-    with st.container(key='dataset-review'):
+    with st.expander('Dataset role and classifier'):
         role_columns=st.columns([1,2],vertical_alignment='center')
         with role_columns[0]:
             role = st.selectbox('Dataset role for this image', ['training', 'evaluation'],
@@ -145,30 +147,31 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                                 key='dataset-role-' + review.image_key)
         with role_columns[1]:
             st.caption('Choose before your first correction. The role is locked after saving a review. Reserve at least two independent images for evaluation and two for training; explicitly review both accepted and rejected objects in each group.')
+        model_name = review.model['model_id'][:12] if review.model else 'baseline rules'
+        st.caption(f'Object classifier: {model_name}. Original-image verification governs automatic measurement eligibility.')
+        if result.parameters.get('retained_saved_segmentation'):
+            st.caption('Using the saved candidate masks for this review. Current verification applies to those masks and your corrected paths.')
     notice = st.session_state.get(notice_key, {})
-    if notice:
-        getattr(st, notice['level'])(notice['text'])
-    model_name = review.model['model_id'][:12] if review.model else 'baseline rules'
-    st.caption(f'Object classifier: {model_name}. Original-image verification governs automatic measurement eligibility.')
-    if result.parameters.get('retained_saved_segmentation'):
-        st.caption('Using the saved candidate masks for this review. Current verification applies to those masks and your corrected paths.')
+    if notice.get('level') == 'warning':
+        workspace.warning(notice['text'])
     client_key = 'review_client-' + key
     if client_key not in st.session_state:
         st.session_state[client_key] = uuid.uuid4().hex
     branch_key = 'review-branch-' + key
     branch_request = st.session_state.get(branch_key)
     branch_preview = branch_request[1] if branch_request and branch_request[0] == review.context else None
-    event = comparison_editor(result, review=review, context=review.context,
-                         branch_preview=branch_preview,
-                         client_key=st.session_state[client_key], policy_key=policy_key,
-                         geometry_key=str(review._mask_signature),
-                         hide_auto_exclusions=hide_auto_exclusions,
-                         selection_request=st.session_state.get(selection_key),
-                         **reference_payload(review),
-                         ack_token=st.session_state.get(ack_key),
-                         ack_fiber_id=st.session_state.get('review-object-' + key),
-                         event_ok=notice.get('level') == 'success', message=notice.get('text', ''),
-                         key='fiber-editor-' + key, default=None)
+    with workspace:
+        event = comparison_editor(result, review=review, context=review.context,
+                             branch_preview=branch_preview,
+                             client_key=st.session_state[client_key], policy_key=policy_key,
+                             geometry_key=str(review._mask_signature),
+                             hide_auto_exclusions=hide_auto_exclusions,
+                             selection_request=st.session_state.get(selection_key),
+                             **reference_payload(review),
+                             ack_token=st.session_state.get(ack_key),
+                             ack_fiber_id=st.session_state.get('review-object-' + key),
+                             event_ok=notice.get('level') == 'success', message=notice.get('text', ''),
+                             key='fiber-editor-' + key, default=None)
     if event is not None and not isinstance(event, dict):
         st.warning('The editor returned an invalid event. Reload the image before editing.')
         event = None
@@ -250,17 +253,17 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
 
     with st.expander('Analysis summary details'):
         st.json(result.summary)
-    st.caption(f"Automatically excluded below minimum fiber length: {result.summary['length_excluded_count']}")
-    st.caption(f"Automatically excluded by morphology: {result.summary['morphology_excluded_count']}")
-    st.caption(f"Automatically excluded for image boundary contact: {result.summary['boundary_excluded_count']}")
-    st.caption(f"Original image verification · {result.summary['verification_excluded_count']} automatically excluded · "
-               f"{result.summary['verification_pending_count']} awaiting review")
-    st.caption(f"Green: {result.summary['review_approved_count']} approved masks · Measured fibers: {result.summary['accepted_measurement_count']}. Green approval and measurement eligibility are separate. CSV review_approved records the highlight; included_in_measurement_statistics records numerical inclusion. Detections and raw measurements are retained.")
-    st.caption('Black ID labels identify only measurable accepted fibers and match fiber_id in the CSV opened in Excel. Zoom for dense areas, or hide IDs to inspect boundaries. Click the colored fiber itself to change its review decision.')
-    if result.summary.get('manual_accepted_but_ineligible_count',0):
-        st.warning('Some green approved masks are excluded from measurements. Inspect their exclusion reasons, adjust the selection thresholds, or outline a separated fiber. Approval does not create missing length or diameter values; these objects stay out of measured counts and statistics.')
-    if result.summary['accepted_pending_measurement_count']:
-        st.warning('Some accepted objects cannot provide reliable complete measurements. Their original QC flags are retained. Outline a separated individual fiber if appropriate; accepting a merged or truncated object does not reconstruct its missing centerline.')
+        st.caption(f"Automatically excluded below minimum fiber length: {result.summary['length_excluded_count']}")
+        st.caption(f"Automatically excluded by morphology: {result.summary['morphology_excluded_count']}")
+        st.caption(f"Automatically excluded for image boundary contact: {result.summary['boundary_excluded_count']}")
+        st.caption(f"Original image verification · {result.summary['verification_excluded_count']} automatically excluded · "
+                   f"{result.summary['verification_pending_count']} awaiting review")
+        st.caption(f"Green: {result.summary['review_approved_count']} approved masks · Measured fibers: {result.summary['accepted_measurement_count']}. Green approval and measurement eligibility are separate. CSV review_approved records the highlight; included_in_measurement_statistics records numerical inclusion. Detections and raw measurements are retained.")
+        st.caption('Black ID labels identify only measurable accepted fibers and match fiber_id in the CSV opened in Excel. Zoom for dense areas, or hide IDs to inspect boundaries. Click the colored fiber itself to change its review decision.')
+        if result.summary.get('manual_accepted_but_ineligible_count',0):
+            st.warning('Some green approved masks are excluded from measurements. Inspect their exclusion reasons, adjust the selection thresholds, or outline a separated fiber. Approval does not create missing length or diameter values; these objects stay out of measured counts and statistics.')
+        if result.summary['accepted_pending_measurement_count']:
+            st.warning('Some accepted objects cannot provide reliable complete measurements. Their original QC flags are retained. Outline a separated individual fiber if appropriate; accepting a merged or truncated object does not reconstruct its missing centerline.')
 
     with st.expander('Review by object ID and save confirmations', expanded=False):
         st.caption('Left-click the analysis image to accept and right-click to reject. Shift-click or use Object ID to inspect before deciding. A/R classifies the selected fiber, N advances, Ctrl+Z undoes and Ctrl+Y redoes.')

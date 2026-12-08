@@ -7,7 +7,11 @@ const originalCanvas=$('original-image'),originalCtx=originalCanvas.getContext('
 const locator=$('original-locator'),locatorCtx=locator.getContext('2d');
 const originalViewport=$('original-viewport'),preview=$('outline-preview'),previewCtx=preview.getContext('2d');
 const zoom=$('zoom');
-const SELECTION_BLUE='#2482ff';
+const SELECTION_BLUE='#13C5F3';
+const visibilityOptions=['showAccepted','showRejected','showReview','showArtifacts','showCenterline','showEndpoints','showSamples'];
+const liveRanges=['opacity','split','imageMode'];
+const fullRect=()=>[0,0,canvas.width,canvas.height];
+const programmedScroll=new WeakMap();
 const CORRECTION_TOOLS={snipFiber:'Click near the centerline to create a snip.',
   keepSection:'Click sections to mark them for retention in green.',
   removeSection:'Click unwanted sections to mark them for removal in red.'};
@@ -43,13 +47,20 @@ function controls(){
   for(const id of ['accept','reject'])$(id).disabled=disabled || barrier() || state?.mode!=='review' ||
     state.inspected!=null || !selectable(objects.get(state.selected));
   const target=state?.inspected==null && selectable(objects.get(state?.selected))?'fiber '+state.selected:'selected';
-  $('accept').textContent=`Accept ${target} (A)`;$('reject').textContent=`Reject ${target} (R)`;
+  $('accept').setAttribute('aria-label',`Accept ${target} (A)`);
+  $('reject').setAttribute('aria-label',`Reject ${target} (R)`);
+  $('next').setAttribute('aria-label','Next unreviewed (N)');
   const selected=objects.get(state?.selected);
   const correcting=state?.mode==='branch';
   const branch=correctionPreview();
   $('branchMode').disabled=disabled || barrier() || state?.mode!=='review' ||
     !objects.get(state?.inspected??state?.selected)?.branch_editable;
+  const outlining=['outline','reference'].includes(state?.mode);
   $('review-tools').hidden=correcting;
+  for(const id of ['classification-tools','editing-tools','history-tools'])$(id).hidden=outlining;
+  $('outline-tools').hidden=!outlining;
+  $('return-review').disabled=disabled || barrier();
+  $('imageMode').querySelector('[value="original"]').disabled=outlining || correcting;
   $('branch-tools').hidden=!correcting;
   $('cancelCorrection').disabled=barrier();
   if(correcting){
@@ -84,7 +95,7 @@ function controls(){
   $('resolve').disabled=disabled || barrier() || state?.mode!=='review';
   for(const id of ['undo','redo'])$(id).disabled=disabled || barrier() || state?.mode==='reference';
   $('next').disabled=disabled || barrier() || state?.mode!=='review';
-  for(const id of ['clickMode','viewMode','shortcuts','showIds','showShort','showOverlay','zoom','diagnostics','guided'])$(id).disabled=!ready;
+  for(const id of ['clickMode','viewMode','shortcuts','showIds','showShort','showOverlay','zoom','diagnostics','guided',...visibilityOptions,...liveRanges,'zoomOut','zoomIn','fitImage','fullscreen'])$(id).disabled=!ready;
   for(const id of ['guided','clickMode','viewMode','showShort'])$(id).disabled=disabled || barrier() || correcting;
   $('save').disabled=disabled || pending().length>0 || !['outline','reference'].includes(state?.mode) || state.points.length<3;
   $('save').textContent=state?.mode==='reference'?'Save reference boundary':'Save outline';
@@ -98,7 +109,7 @@ function controls(){
     state?.mode==='outline'?'Outline mode · left-click adds boundary points':
     state?.clickMode==='toggle'?'Review mode · Left-click toggles approval · right-click rejects · Shift-click inspects':
     'Review mode · Left-click accepts · right-click rejects · Shift-click inspects';
-  $('diagnostic-panel').hidden=!state?.diagnostics;
+  $('recent-interactions').hidden=!state?.diagnostics;
   const overlapIds=(state?.overlapIds||[]).filter(id=>visible(objects.get(id)));
   const picker=$('overlap-id'),key=overlapIds.join(',');
   if(picker.dataset.ids!==key){
@@ -109,11 +120,19 @@ function controls(){
   picker.disabled=!ready || barrier();
   picker.value=String(state?.inspected??state?.selected??'');
 }
+function overlayCategory(obj){
+  if(obj.approved)return 'accepted';
+  if(obj.needs_review)return 'review';
+  if(obj.manual==='rejected')return 'rejected';
+  return 'artifact';
+}
 function visible(obj){
   if(obj && state.mode==='branch' && obj.fiber_id===state.selected)return true;
-  return obj && (!obj.length_excluded || state.showShort) &&
-  (!args.hide_auto_exclusions || (!obj.locked_exclusion && !obj.morphology_excluded)) && (state.viewMode==='all' ||
-  (state.viewMode==='hide_auto' ? obj.review_state!=='automatic_rejected' : obj.needs_review));
+  if(!obj)return false;
+  const option={accepted:'showAccepted',review:'showReview',rejected:'showRejected',artifact:'showArtifacts'}[overlayCategory(obj)];
+  return state[option] && (!obj.length_excluded || state.showShort) &&
+    (!args.hide_auto_exclusions || (!obj.locked_exclusion && !obj.morphology_excluded)) &&
+    (state.viewMode==='all' || (state.viewMode==='hide_auto' ? obj.review_state!=='automatic_rejected' : obj.needs_review));
 }
 function selectable(obj){return visible(obj) && !obj.locked_exclusion;}
 function nextReviewId(after=null,direction=1,exclude=null){
@@ -173,13 +192,24 @@ function updateMetadata(){
   const reviewed=rows.filter(o=>o.manual!==null && !o.locked_exclusion).length;
   const measured=rows.filter(o=>o.accepted);
   const count=measured.length;
-  const accepted=rows.filter(o=>o.approved).length;
-  const requiresReview=rows.filter(o=>o.needs_review).length;
+  const totals={accepted:0,review:0,rejected:0,artifact:0};
+  for(const row of rows)totals[overlayCategory(row)]++;
   const formatMean=key=>count?Number((measured.reduce((sum,row)=>sum+row[key],0)/count).toPrecision(5))+' µm':'—';
-  const saved=pending().length===0;
-  $('review-progress').textContent=`Reviewed ${reviewed} / ${args.review_progress?.total??rows.length} · Accepted ${accepted} · Rejected ${rows.length-accepted-requiresReview} · Requires review ${requiresReview} · Selected measurable fibers: ${count} · ${saved?'All corrections saved':`${pending().length} saving (provisional)`}`;
+  const manualTotal=args.review_progress?.total??rows.length;
+  $('manual-progress').max=Math.max(1,manualTotal);
+  $('manual-progress').value=reviewed;
+  $('review-progress').textContent=`Reviewed ${reviewed} / ${manualTotal} · Selected measurable fibers: ${count} · ${pending().length?'Saving changes':'All corrections saved'}`;
+  const summary=[
+    ['candidate_count','Total detected',rows.length], ['approved','Accepted',totals.accepted],
+    ['pending_review','Requires review',totals.review], ['rejected','Manually rejected',totals.rejected],
+    ['excluded','Automatic exclusions',totals.artifact], ['accepted_measurement_count','Measurable',count],
+  ];
+  $('review-counts').replaceChildren(...summary.map(([key,label,value])=>{
+    const card=document.createElement('div'),name=document.createElement('dt'),metric=document.createElement('dd');
+    card.dataset.summaryField=key;name.textContent=label;metric.textContent=value;card.append(name,metric);
+    return card;
+  }));
   $('measurement-summary').textContent=`Mean length ${formatMean('length_um')} · Approx. mean diameter ${formatMean('mean_diameter_um')}`;
-  updateLengthDistribution(measured);
   canvas.dataset.reviewedCount=String(reviewed);
   canvas.dataset.approvedFiberIds=JSON.stringify(rows.filter(o=>o.approved).map(o=>o.fiber_id).sort((a,b)=>a-b));
   const selected=objects.get(state.inspected??state.selected);
@@ -187,7 +217,11 @@ function updateMetadata(){
   const decision=selected?.locked_exclusion?'automatically excluded':
     blocked?'manually accepted · excluded from measurements':selected?.review_state
       .replace(/^automatic_/,'automatically ').replace(/^manual_/,'manually ').replaceAll('_',' ');
-  const reason=blocked?selected.accept_block_message||selected.reason:selected?.reason;
+  const technicalReason=blocked?selected.accept_block_message||selected.reason:selected?.reason;
+  const hasBranches=selected && assets.junctionCounts[selected.fiber_id]>0;
+  const reason=hasBranches && (blocked || selected.needs_review)?
+    'Multiple branches prevent reliable measurement. Use Correct to inspect the centerline.':
+    selected?.manual==='rejected'?'':selected?.locked_exclusion||technicalReason?.replaceAll('_',' ').replaceAll(';',' · ');
   const guidance=state.guided && state.mode==='review' && args.review_enabled!==false ?
     nextReviewId()===null?'No unreviewed fibers remain in the current view.':'Press Next unreviewed to resume guided review.' :
     'Select a colored object. A: accept · R: reject · N: next unreviewed · Ctrl+Z / Ctrl+Y: undo / redo.';
@@ -198,7 +232,13 @@ function updateMetadata(){
     ' · Sample positions unavailable for this saved outline':'';
   $('measurement').hidden=!showMeasurement;
   $('measurement').textContent=showMeasurement?
-    `Fiber ${selected.fiber_id} · Length ${format(selected.length_um)} · Approx. mean diameter ${format(selected.mean_diameter_um)} · ${selected.diameter_samples} diameter samples${selected.centerline_locked?' · Centerline locked':''}${sampleNote}${selected.shape_details?' · '+selected.shape_details:''}`:'';
+    `Fiber ${selected.fiber_id} · Length ${format(selected.length_um)} · Approx. mean diameter ${format(selected.mean_diameter_um)} · ${selected.centerline_locked?'Centerline locked · ':''}${selected.diameter_samples} diameter samples${sampleNote}`:'';
+  $('eligibility').hidden=!showMeasurement;
+  if(showMeasurement){
+    const assessment=selected.verification_status?.replaceAll('_',' ')||'unavailable';
+    const eligibility=selected.accepted?'Included in measurements':selected.can_accept?'Eligible after acceptance':'Ineligible for measurements';
+    $('eligibility').textContent=`${eligibility} · Verification ${assessment} · ${selected.manual?'Manual decision':'Automatic decision'}`;
+  }
   const showEvidence=showMeasurement;
   $('verification').hidden=!showEvidence;
   if(showEvidence){
@@ -210,7 +250,7 @@ function updateMetadata(){
       selected.verification_status!=='high' || selected.needs_review?'Requires review':'Eligible for review';
     $('verification').textContent=`${category} · Original image confidence ${confidence} · Local contrast ${percentage(quality.contrast)} · Centerline evidence ${percentage(quality.evidence)} · Ridge alignment ${percentage(quality.ridge_support)}${reason?' · '+reason:''}`;
   }else $('verification').textContent='';
-  if(state.diagnostics)showDiagnostics(showMeasurement?selected:null);
+  if($('diagnostic-panel').open)showDiagnostics(showMeasurement?selected:null);
   points();controls();height();
 }
 function showDiagnostics(obj){
@@ -233,31 +273,12 @@ function showDiagnostics(obj){
     `Threshold pixels: ${obj.threshold_px??'unavailable'} · Morphology additions: ${obj.morphology_px??'unavailable'}`,
     `Verification score: ${quality.confidence==null?'unavailable':quality.confidence.toFixed(1)+'/100'} · Local contrast: ${percent(quality.contrast)}`,
     `Ridge alignment: ${percent(quality.ridge_support)} · Centerline support: ${percent(quality.evidence)} · Local cross-sections: ${percent(quality.cross_section_support)} (${quality.cross_section_samples??0}/${quality.samples??0} compared)`,
-    `Length: ${quantity(obj.length_um)} · Approx. diameter: ${quantity(obj.mean_diameter_um)} · Endpoints: ${obj.endpoints.length}`,
+    `Length: ${quantity(obj.length_um)} · Approx. diameter: ${quantity(obj.mean_diameter_um)} · Endpoints: ${obj.endpoints.length} · Junctions: ${assets.junctionCounts[obj.fiber_id]??'unavailable'}`,
     `Classifier: ${method.classifier==='baseline'?'baseline rules':method.classifier.slice(0,12)} · Suggestion: ${obj.classifier_suggestion||'unavailable'} · Verification version: ${method.verification_version??'unavailable'}`,
     `Automatic decision: ${obj.automatic_decision?.replaceAll('_',' ')||'unavailable'}${basis?' · '+basis:''}`,
+    `Diameter samples: ${obj.diameter_samples}${obj.shape_details?' · '+obj.shape_details:''}`,
     `Saved human decision: ${obj.manual||'unreviewed'} · Included in measurements: ${obj.accepted?'yes':'no'} · ${measurementReason}`,
   ].join('\n');
-}
-function updateLengthDistribution(measured){
-  if(!$('length-distribution').open)return;
-  const target=$('length-bins');
-  if(!measured.length){target.textContent='No measured fibers.';return;}
-  let min=Infinity,max=-Infinity;
-  for(const {length_um:length} of measured){min=Math.min(min,length);max=Math.max(max,length);}
-  const count=min===max?1:Math.min(10,Math.ceil(Math.sqrt(measured.length)));
-  const width=(max-min)/count,bins=Array(count).fill(0);
-  for(const {length_um:length} of measured)bins[width?Math.min(count-1,Math.floor((length-min)/width)):0]++;
-  const list=document.createElement('ul');
-  const format=value=>Number(value.toPrecision(5));
-  const peak=Math.max(...bins);
-  bins.forEach((value,index)=>{
-    const item=document.createElement('li'),range=document.createElement('span'),bar=document.createElement('meter');
-    range.textContent=width?`${format(min+index*width)}–${format(min+(index+1)*width)} µm`:`${format(min)} µm`;
-    bar.min=0;bar.max=peak;bar.value=value;bar.setAttribute('aria-label',range.textContent);
-    item.append(range,bar,String(value));list.append(item);
-  });
-  target.replaceChildren(list);
 }
 function intersects(a,b){return a[0]<b[2] && b[0]<a[2] && a[1]<b[3] && b[1]<a[3];}
 function paintRect(rect){
@@ -266,13 +287,13 @@ function paintRect(rect){
   const width=Math.min(assets.width,Math.ceil(rect[2]))-x,height=Math.min(assets.height,Math.ceil(rect[3]))-y;
   if(width<=0 || height<=0)return;
   const overlay=state.showOverlay && state.mode!=='reference';
-  const data=(overlay?assets.baseCtx:originalCtx).getImageData(x,y,width,height),pixels=data.data;
+  const data=(overlay && state.imageMode==='compare'?assets.baseCtx:originalCtx).getImageData(x,y,width,height),pixels=data.data;
   if(overlay)for(let row=0;row<height;row++)for(let col=0;col<width;col++){
     const id=assets.labels[(row+y)*assets.width+x+col];
     if(!id)continue;
     const obj=objects.get(id);if(!visible(obj) || !showDetection(id))continue;
     const p=(row*width+col)*4;
-    const color=args.review_colors[obj.review_state],opacity=args.review_opacity;
+    const color=args.review_colors[obj.review_state],opacity=state.opacity/100;
     for(let channel=0;channel<3;channel++)
       pixels[p+channel]=Math.round((1-opacity)*pixels[p+channel]+opacity*color[channel]);
   }
@@ -416,7 +437,6 @@ function points(){
   if(active){
     const bounds=assets.reviewBounds.get(id);
     const corrected=assets.correctedPaths[id];
-    const detailed=(state.guided && obj.manual===null) || state.inspected!=null;
     const size=Math.max(1,1/scale);
     drawLocator(locatorCtx,bounds,scale,SELECTION_BLUE);
     const mask=state.showOverlay?reviewMask(id):null;
@@ -430,20 +450,20 @@ function points(){
       previewCtx.globalCompositeOperation='destination-out';
       previewCtx.drawImage(mask.surface,mask.x,mask.y);
       previewCtx.restore();
-      if(state.mode==='review' && !corrected)drawSamples(assets.centerlines[id],'rgba(12,24,42,.65)',size);
+      if(state.mode==='review' && !corrected && state.showCenterline)drawSamples(assets.centerlines[id],'rgba(12,24,42,.65)',size);
     }
     if(state.mode==='review'){
-      if(corrected)drawSavedCenterline(id,scale);
-      else if(obj.centerline_locked){
+      if(corrected && state.showCenterline)drawSavedCenterline(id,scale);
+      else if(obj.centerline_locked && state.showCenterline){
         locatorCtx.fillStyle=SECTION_COLORS.unmodified;
         for(const [x,y] of assets.centerlines[id]||[])locatorCtx.fillRect(x,y,1,1);
         if(!mask)drawSamples(assets.centerlines[id],SECTION_COLORS.unmodified,size);
       }
-      if(detailed && (mask || corrected)){
-        drawSamples(assets.diameterPoints[id],'#ffca36',size);
+      if(mask || corrected){
+        if(state.showSamples)drawSamples(assets.diameterPoints[id],'#ffca36',size);
         previewCtx.lineWidth=1.5/scale;
         previewCtx.strokeStyle='#102039';
-        for(const [x,y] of obj.endpoints){
+        if(state.showEndpoints)for(const [x,y] of obj.endpoints){
           previewCtx.beginPath();previewCtx.arc(x+.5,y+.5,4/scale,0,2*Math.PI);previewCtx.stroke();
         }
       }
@@ -455,23 +475,75 @@ function points(){
   state.points.forEach((p,i)=>i?previewCtx.lineTo(...p):previewCtx.moveTo(...p));previewCtx.stroke();
   for(const p of state.points){previewCtx.beginPath();previewCtx.arc(...p,3/scale,0,2*Math.PI);previewCtx.fill();}
 }
-function syncScroll(source,target){
-  if(Math.abs(source.scrollLeft-target.scrollLeft)>.5)target.scrollLeft=source.scrollLeft;
-  if(Math.abs(source.scrollTop-target.scrollTop)>.5)target.scrollTop=source.scrollTop;
+function displayedViewport(){return state.imageMode==='original'?originalViewport:viewport;}
+function imageScale(){return fit*Number(zoom.value)/100;}
+function center(v,scale=imageScale()){
+  return [(v.scrollLeft+v.clientWidth/2)/scale,(v.scrollTop+v.clientHeight/2)/scale];
+}
+function moveViewport(v,[x,y],scale=imageScale()){
+  if(!v.clientWidth)return;
+  const left=Math.max(0,x*scale-v.clientWidth/2),top=Math.max(0,y*scale-v.clientHeight/2);
+  const changed=Math.abs(v.scrollLeft-left)>.5 || Math.abs(v.scrollTop-top)>.5;
+  if(changed){
+    const before=[v.scrollLeft,v.scrollTop];
+    v.scrollLeft=left;v.scrollTop=top;
+    if(v.scrollLeft!==before[0] || v.scrollTop!==before[1])programmedScroll.set(v,[v.scrollLeft,v.scrollTop]);
+  }
+}
+function calibratedScaleBar(scale){
+  const calibration=args.calibration;
+  if(!Number.isFinite(calibration) || calibration<=0)return;
+  const target=80*calibration/scale;
+  const power=10**Math.floor(Math.log10(target));
+  const length=(target/power>=5?5:target/power>=2?2:1)*power;
+  const label=length<1?`${Number((length*1000).toPrecision(4))} nm`:`${Number(length.toPrecision(4))} µm`;
+  for(const bar of document.querySelectorAll('.scale-bar')){
+    bar.hidden=false;bar.textContent=label;bar.style.setProperty('--bar-width',length*scale/calibration+'px');
+  }
+}
+function styleSplit(){
+  const grid=$('image-grid').style;
+  grid.setProperty('--left',state.split+'fr');
+  grid.setProperty('--right',(100-Number(state.split))+'fr');
 }
 function resize(){
   if(!assets)return;
-  const oldScale=parseFloat(canvas.style.width)/canvas.width || fit;
-  const cx=(viewport.scrollLeft+viewport.clientWidth/2)/oldScale,cy=(viewport.scrollTop+viewport.clientHeight/2)/oldScale;
-  fit=Math.min(1,Math.max(1,Math.min(viewport.clientWidth,originalViewport.clientWidth)-2)/assets.width);
-  const scale=fit*Number(zoom.value)/100;
-  for(const c of [canvas,originalCanvas,preview,locator]){c.style.width=assets.width*scale+'px';c.style.height=assets.height*scale+'px';}
-  for(const v of [viewport,originalViewport])v.style.height=Math.min(600,assets.height*fit+2)+'px';
-  viewport.scrollLeft=Math.max(0,cx*scale-viewport.clientWidth/2);viewport.scrollTop=Math.max(0,cy*scale-viewport.clientHeight/2);
-  syncScroll(viewport,originalViewport);$('zoomLabel').textContent=zoom.value+'%';points();height();
+  const active=displayedViewport(),width=active.clientWidth;
+  if(!width)return;
+  const previous=state.center;
+  const limit=Math.max(200,Math.min(950,window.parent.innerHeight-(document.fullscreenElement?112:272)));
+  const fitWidth=state.imageMode==='compare'?Math.min(width,originalViewport.clientWidth):width;
+  fit=Math.min(1,(fitWidth-2)/assets.width,(limit-2)/assets.height);
+  const scale=imageScale();
+  for(const c of [canvas,originalCanvas,preview,locator]){
+    c.style.width=assets.width*scale+'px';c.style.height=assets.height*scale+'px';
+  }
+  const viewHeight=Math.min(limit,Math.max(Math.min(190,limit),assets.height*fit+2));
+  for(const v of [viewport,originalViewport])v.style.height=viewHeight+'px';
+  if(previous)for(const v of [viewport,originalViewport])moveViewport(v,previous,scale);
+  $('zoomLabel').textContent=zoom.value+'%';
+  calibratedScaleBar(scale);points();window.requestAnimationFrame(height);
 }
-viewport.onscroll=()=>{syncScroll(viewport,originalViewport);if(state){state.scroll=[viewport.scrollLeft,viewport.scrollTop];}};
+function syncScroll(source,target){
+  if(!ready || !source.clientWidth || !source.clientHeight)return;
+  const expected=programmedScroll.get(source);
+  programmedScroll.delete(source);
+  if(expected && source.scrollLeft===expected[0] && source.scrollTop===expected[1])return;
+  state.center=center(source);
+  moveViewport(target,state.center);
+}
+viewport.onscroll=()=>syncScroll(viewport,originalViewport);
 originalViewport.onscroll=()=>syncScroll(originalViewport,viewport);
+function setImageMode(mode){
+  if(!ready)return;
+  const active=displayedViewport();
+  if(active.clientWidth)state.center=center(active);
+  state.imageMode=mode;
+  $('imageMode').value=mode;
+  $('image-grid').dataset.view=mode;
+  $('split').disabled=mode!=='compare';
+  paintRect(fullRect());resize();
+}
 function pump(){
   if(!ready || state.inflight || !state.queue.length)return;
   state.inflight=Object.assign(state.queue.shift(),{context:args.context,asset_key:args.asset_key,
@@ -506,11 +578,9 @@ function classify(id,action,extra={}){
 }
 function focusSelected(){
   const bounds=assets.reviewBounds.get(state.inspected??state.selected);
-  const scale=fit*Number(zoom.value)/100;
   if(!bounds)return;
-  viewport.scrollLeft=Math.max(0,(bounds[0]+bounds[2])/2*scale-viewport.clientWidth/2);
-  viewport.scrollTop=Math.max(0,(bounds[1]+bounds[3])/2*scale-viewport.clientHeight/2);
-  syncScroll(viewport,originalViewport);
+  state.center=[(bounds[0]+bounds[2])/2,(bounds[1]+bounds[3])/2];
+  for(const v of [viewport,originalViewport])moveViewport(v,state.center);
 }
 function selectNext(direction=1){
   if(!ready || args.review_enabled===false || barrier() || state.mode!=='review')return;
@@ -529,6 +599,8 @@ function selectNext(direction=1){
   focusSelected();updateMetadata();syncSelection();canvas.focus({preventScroll:true});
 }
 function setMode(mode){if(!editable())return;const oldMode=state.mode;state.mode=mode;state.exclusionNotice='';state.correctionNotice='';state.resolving=false;state.inspected=null;state.overlapIds=[];
+  $('review-options').open=false;
+  if(mode!=='review' && state.imageMode==='original')setImageMode('compare');
   if(mode==='reference'){state.points=[];state.referenceContext=args.reference_context;}
   if(mode==='review' && oldMode==='branch'){
     const entry=state.correctionEntry;
@@ -639,6 +711,7 @@ $('next').onclick=()=>selectNext();$('undo').onclick=()=>moveHistory('undo');$('
 $('correctionUndo').onclick=()=>moveHistory('undo');$('correctionRedo').onclick=()=>moveHistory('redo');
 $('clickMode').onchange=e=>{state.clickMode=e.target.value;controls();};
 $('shortcuts').onchange=e=>{state.shortcuts=e.target.checked;};
+$('return-review').onclick=()=>setMode('review');
 $('diagnostics').onchange=e=>{
   state.diagnostics=e.target.checked;
   if(state.diagnostics)$('diagnostic-panel').open=true;
@@ -649,7 +722,7 @@ $('diagnostic-search').onsubmit=e=>{
   e.preventDefault();
   const object=objects.get(Number($('diagnostic-id').value));
   if(!ready || barrier() || state.mode!=='review')return;
-  if(!visible(object)){$('diagnostic-evidence').textContent='Object is unavailable in this view. Show all detections to inspect excluded objects.';height();return;}
+  if(!visible(object)){$('diagnostic-evidence').textContent='Object is hidden. Check the detection preset and artifact visibility under Overlay options.';height();return;}
   state.exclusionNotice='';state.overlapIds=[];
   inspect(object);
 };
@@ -670,11 +743,85 @@ $('showShort').onchange=e=>{
 $('showOverlay').onchange=e=>{
   state.showOverlay=e.target.checked;paintRect([0,0,canvas.width,canvas.height]);updateMetadata();
 };
-$('length-distribution').ontoggle=()=>{
-  if(ready)updateLengthDistribution(Array.from(objects.values()).filter(o=>o.accepted));
+$('diagnostic-panel').ontoggle=()=>{
+  if(ready && $('diagnostic-panel').open)showDiagnostics(objects.get(state.inspected??state.selected));
   height();
 };
-zoom.oninput=()=>{state.zoom=zoom.value;resize();if(['review','branch'].includes(state.mode))focusSelected();};
+for(const id of visibilityOptions)$(id).onchange=e=>{
+  state[id]=e.target.checked;
+  if(id==='showArtifacts' && e.target.checked)$('viewMode').value=state.viewMode='all';
+  paintRect(fullRect());updateMetadata();
+};
+$('imageMode').onchange=e=>setImageMode(e.target.value);
+$('opacity').oninput=e=>{state.opacity=Number(e.target.value);paintRect(fullRect());};
+$('split').oninput=e=>{
+  state.split=e.target.value;
+  styleSplit();resize();
+};
+function setZoom(value,focus=false){
+  const v=displayedViewport();
+  if(v.clientWidth)state.center=center(v,fit*Number(state.zoom)/100);
+  zoom.value=String(Math.max(Number(zoom.min),Math.min(Number(zoom.max),value)));
+  state.zoom=zoom.value;resize();if(focus)focusSelected();
+}
+zoom.oninput=()=>setZoom(Number(zoom.value),true);
+$('zoomOut').onclick=()=>setZoom(Number(zoom.value)-Number(zoom.step),true);
+$('zoomIn').onclick=()=>setZoom(Number(zoom.value)+Number(zoom.step),true);
+$('fitImage').onclick=()=>setZoom(100);
+$('fullscreen').onclick=async()=>{
+  try{
+    if(document.fullscreenElement)await document.exitFullscreen();
+    else await $('workbench').requestFullscreen();
+  }catch{
+    status('Fullscreen is unavailable in this browser. Collapse Analysis settings for more image space.');
+  }
+};
+document.addEventListener('fullscreenchange',()=>{
+  $('fullscreen').setAttribute('aria-pressed',String(!!document.fullscreenElement));
+  $('fullscreen').textContent=document.fullscreenElement?'Exit fullscreen':'Fullscreen';resize();
+});
+for(const details of document.querySelectorAll('details'))details.addEventListener('toggle',height);
+const menus=[...document.querySelectorAll('.dropdown')];
+for(const menu of menus)menu.addEventListener('toggle',()=>{
+  if(!menu.open)return;
+  for(const other of menus)if(other!==menu)other.open=false;
+  const anchor=menu.getBoundingClientRect();
+  const toolbar=document.querySelector('.display-tools').getBoundingClientRect();
+  const panel=menu.querySelector('.dropdown-panel');
+  panel.style.top=Math.max(anchor.bottom,toolbar.bottom)-anchor.top+4+'px';
+  panel.style.left=Math.min(0,innerWidth-anchor.left-panel.offsetWidth-6)+'px';
+});
+document.addEventListener('pointerdown',e=>{
+  for(const menu of menus)if(!menu.contains(e.target))menu.open=false;
+});
+let pan=null,space=false;
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape')for(const menu of menus)if(menu.open){menu.open=false;menu.querySelector('summary').focus();}
+  if(e.code==='Space' && [canvas,originalCanvas].includes(e.target)){
+    e.preventDefault();space=true;
+  }
+});
+document.addEventListener('keyup',e=>{if(e.code==='Space')space=false;});
+window.addEventListener('blur',()=>{space=false;});
+for(const [surface,v] of [[canvas,viewport],[originalCanvas,originalViewport]]){
+  surface.addEventListener('pointerdown',e=>{
+    if(e.button!==1 && !(e.button===0 && space))return;
+    e.preventDefault();e.stopImmediatePropagation();
+    surface.setPointerCapture(e.pointerId);
+    pan={id:e.pointerId,x:e.clientX,y:e.clientY,left:v.scrollLeft,top:v.scrollTop};down=null;
+  },true);
+  surface.addEventListener('pointermove',e=>{
+    if(pan?.id!==e.pointerId)return;
+    v.scrollLeft=pan.left+pan.x-e.clientX;v.scrollTop=pan.top+pan.y-e.clientY;
+  });
+  for(const type of ['pointerup','pointercancel'])surface.addEventListener(type,e=>{
+    if(pan?.id!==e.pointerId)return;
+    e.preventDefault();e.stopImmediatePropagation();pan=null;
+  },true);
+  surface.addEventListener('click',e=>{
+    if(space){e.preventDefault();e.stopImmediatePropagation();}
+  },true);
+}
 function imagePosition(event,surface){
   const box=surface.getBoundingClientRect();
   return [(event.clientX-box.left)*surface.width/box.width,(event.clientY-box.top)*surface.height/box.height];
@@ -822,7 +969,7 @@ canvas.onpointermove=e=>{
   const reason=obj?.locked_exclusion || obj?.morphology_reason;
   canvas.title=visible(obj) && reason?`Fiber ${obj.fiber_id} · ${reason} · ${obj.shape_details}`:'';
 };
-canvas.onkeydown=e=>{
+canvas.onkeydown=originalCanvas.onkeydown=e=>{
   if(!state?.shortcuts || !ready)return;
   const key=e.key.toLowerCase();
   if((e.ctrlKey||e.metaKey) && ['z','y'].includes(key)){
@@ -875,7 +1022,7 @@ async function loadAssets(data){
     }
     return {original,baseCtx,width,height,labels,bounds,reviewBounds,hiddenMaskPixels,overlappingIds,
       centerlines:data.centerlines||{},correctedPaths:data.corrected_paths||{},
-      diameterPoints:data.diameter_points||{},sprites:new Map()};
+      diameterPoints:data.diameter_points||{},junctionCounts:data.junction_counts||{},sprites:new Map()};
   })();
   shared.assets.set(key,promise);
   // Bound decoded image memory, retaining only the two most recent geometries.
@@ -887,12 +1034,13 @@ window.addEventListener('message',async event=>{
   origin=event.origin;const data=event.data.args,id=++generation;
   if(event.data.theme){const t=event.data.theme;for(const [key,value] of Object.entries({text:t.textColor,surface:t.secondaryBackgroundColor,background:t.backgroundColor}))document.documentElement.style.setProperty('--'+key,value);}
   const client=data.client_key||'baseline';
-  if(!shared.states.has(client))shared.states.set(client,{queue:[],inflight:null,selected:null,layouts:new Map(),mode:'review',points:[],clickMode:'accept_reject',viewMode:'all',shortcuts:true,showIds:true,zoom:'100',scroll:[0,0],policy:data.policy_key});
+  if(!shared.states.has(client))shared.states.set(client,{queue:[],inflight:null,selected:null,layouts:new Map(),mode:'review',points:[],clickMode:'accept_reject',viewMode:'all',shortcuts:true,showIds:false,zoom:'100',imageMode:'compare',split:'50',opacity:100*data.review_opacity,policy:data.policy_key});
   state=shared.states.get(client);
   if(state.guided===undefined)state.guided=true;
   if(state.showShort===undefined)state.showShort=true;
   if(state.showOverlay===undefined)state.showOverlay=true;
   state.cleanupSensitivity??=60;
+  for(const name of visibilityOptions)state[name]??=name!=='showArtifacts';
   let notice=data.message||'';
   if(state.inflight && data.ack_token===state.inflight.token){
     const {action}=state.inflight;
@@ -979,6 +1127,10 @@ window.addEventListener('message',async event=>{
     $('clickMode').value=state.clickMode;$('viewMode').value=state.viewMode;$('shortcuts').checked=state.shortcuts;
     $('showIds').checked=state.showIds;$('showShort').checked=state.showShort;zoom.value=state.zoom;
     $('showOverlay').checked=state.showOverlay;
+    for(const name of visibilityOptions)$(name).checked=state[name];
+    for(const name of liveRanges)$(name).value=state[name];
+    $('image-grid').dataset.view=state.imageMode;
+    styleSplit();
     $('guided').checked=state.guided;
     $('diagnostics').checked=!!state.diagnostics;$('click-log').textContent=JSON.stringify(state.trace||[],null,2);
     $('original-note').textContent=data.original_note||'';$('original-note').hidden=!data.original_note;
@@ -986,7 +1138,6 @@ window.addEventListener('message',async event=>{
       swatch.style.setProperty('--swatch',`rgb(${data.review_colors[swatch.dataset.reviewColor].join(',')})`);
     ready=true;
     if(changed){objects=projected();const moved=applySelectionRequest(data) || ensureReviewTarget();paintRect([0,0,canvas.width,canvas.height]);updateMetadata();resize();
-      viewport.scrollLeft=state.scroll[0];viewport.scrollTop=state.scroll[1];syncScroll(viewport,originalViewport);
       if(moved)focusSelected();
     }else{
       reconcile(previous);
@@ -996,7 +1147,7 @@ window.addEventListener('message',async event=>{
     }
     if(state.refocusAfterRender){state.refocusAfterRender=false;focusSelected();}
     if(state.repaintAfterReference){state.repaintAfterReference=false;paintRect([0,0,canvas.width,canvas.height]);points();}
-    status(pending().length?saveStatus():state.exclusionNotice||state.correctionNotice||notice||'All corrections saved. A/R/N and Undo/Redo work when the image has keyboard focus.');
+    status(pending().length?saveStatus():state.exclusionNotice||state.correctionNotice||notice||'');
     if(state.syncCursorAfterRender && !pending().length){state.syncCursorAfterRender=false;syncSelection();}
     pump();
   }catch(error){if(id!==generation)return;ready=false;controls();status(error.message+' Review is disabled; refresh before editing.');}
@@ -1007,4 +1158,9 @@ if(!shared.unloadHandler){
   });shared.unloadHandler=true;
 }
 window.addEventListener('resize',resize);
+let gridWidth=0;
+new ResizeObserver(([entry])=>{
+  if(entry.contentRect.width===gridWidth)return;
+  gridWidth=entry.contentRect.width;resize();
+}).observe($('image-grid'));
 controls();post('streamlit:componentReady',{apiVersion:1});height();

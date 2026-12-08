@@ -52,6 +52,7 @@ def original_preview(image):
 
 def editor_assets(result):
     """Immutable display/identity layers; encode once per geometry, not per click."""
+    from .geometry import path_graph, skeleton_graph
     from .visualization import display_rgb
     labels = result.labels
     if int(labels.max(initial=0)) >= 2**24:
@@ -72,9 +73,29 @@ def editor_assets(result):
         if yx.size:
             hidden[int(fiber_id)] = (yx + (y0, x0))[:, ::-1].tolist()
     original, note = original_preview(result.original)
+    junction_counts = {}
+    table = getattr(result, 'table', None)
+    measured_paths = dict(zip(table.fiber_id, table.length_um)) if table is not None else {}
+    corrected_paths = getattr(result, 'corrected_paths', {})
+    for fiber_id, pixels in getattr(result, 'centerlines', {}).items():
+        if not len(pixels):
+            continue
+        if fiber_id in corrected_paths:
+            graph = path_graph(corrected_paths[fiber_id])
+        elif np.isfinite(measured_paths.get(fiber_id, np.nan)):
+            # An isolated measured path already passed the junction check.
+            junction_counts[int(fiber_id)] = 0
+            continue
+        else:
+            local = pixels - pixels.min(axis=0)
+            skeleton = np.zeros(tuple(local.max(axis=0) + 1), dtype=bool)
+            skeleton[tuple(local.T)] = True
+            graph = skeleton_graph(skeleton)
+        junction_counts[int(fiber_id)] = sum(len(links) > 2 for links in graph.values())
     return dict(original_image=original, original_note=note,
                 base_image=image_url(display_rgb(result.original)), label_map=image_url(encoded),
                 hidden_mask_pixels=hidden,
+                junction_counts=junction_counts,
                 centerlines={int(i): yx[:, ::-1].tolist()
                              for i, yx in getattr(result, 'centerlines', {}).items()},
                 corrected_paths={int(i): [path[:, ::-1].tolist() for path in paths]
