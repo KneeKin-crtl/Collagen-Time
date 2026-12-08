@@ -243,7 +243,8 @@ def interactions(browser,url,root,output,network_latency_ms=0):
             if time.monotonic()>deadline:raise AssertionError((width,layout))
             time.sleep(.1)
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
-        assert frame.locator('.tools').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+        for toolbar in ('#review-tools', '.interaction-modes'):
+            assert frame.locator(toolbar).evaluate('e=>e.scrollWidth<=e.clientWidth+1')
         assert frame.locator('.display-tools').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
         page.screenshot(path=str(output/f'research-lab-{width}.png'),full_page=True)
         layouts.append(dict(width=width,stacked=width==600,matching_scale=True,no_horizontal_overflow=True))

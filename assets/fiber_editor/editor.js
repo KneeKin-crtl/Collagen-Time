@@ -56,11 +56,11 @@ function controls(){
   $('branchMode').disabled=disabled || barrier() || state?.mode!=='review' ||
     !objects.get(state?.inspected??state?.selected)?.branch_editable;
   const outlining=['outline','reference'].includes(state?.mode);
-  $('review-tools').hidden=correcting;
+  $('review-tools').hidden=correcting || ['segmentation','inspection'].includes(state?.mode);
   for(const id of ['classification-tools','editing-tools','history-tools'])$(id).hidden=outlining;
   $('outline-tools').hidden=!outlining;
   $('return-review').disabled=disabled || barrier();
-  $('imageMode').querySelector('[value="original"]').disabled=outlining || correcting;
+  $('imageMode').querySelector('[value="original"]').disabled=outlining || correcting || state?.mode==='segmentation';
   $('branch-tools').hidden=!correcting;
   $('cancelCorrection').disabled=barrier();
   if(correcting){
@@ -106,6 +106,8 @@ function controls(){
   $('reference').setAttribute('aria-pressed',String(state?.mode==='reference'));
   $('mode-label').textContent=state?.mode==='reference'?'Independent reference mode · draw a human boundary; predictions stay unchanged':
     state?.mode==='branch'?`Fiber Correction Mode · Fiber ${state.selected}`:
+    state?.mode==='segmentation'?'Segmentation editing · changes are a preview until saved':
+    state?.mode==='inspection'?'Measurement inspection · click a fiber to see its measurements':
     state?.mode==='outline'?'Outline mode · left-click adds boundary points':
     state?.clickMode==='toggle'?'Review mode · Left-click toggles approval · right-click rejects · Shift-click inspects':
     'Review mode · Left-click accepts · right-click rejects · Shift-click inspects';
@@ -119,6 +121,7 @@ function controls(){
   $('overlap-picker').hidden=overlapIds.length<2;
   picker.disabled=!ready || barrier();
   picker.value=String(state?.inspected??state?.selected??'');
+  window.maskEditor?.controls();
 }
 function overlayCategory(obj){
   if(obj.approved)return 'accepted';
@@ -180,7 +183,10 @@ function projected(){
 function activeLayouts(){return Array.from(state.layouts.values()).filter(item=>{
   const obj=objects.get(item.fiber_id);return obj?.accepted && obj.measurable && visible(obj) && showDetection(item.fiber_id);
 }).sort((a,b)=>a.fiber_id-b.fiber_id);}
-function showDetection(id){return state.mode!=='branch' || state.showCorrectionNeighbors || id===state.selected;}
+function showDetection(id){
+  if(window.maskEditor?.covers(id))return false;
+  return state.mode!=='branch' || state.showCorrectionNeighbors || id===state.selected;
+}
 function updateMetadata(){
   const labels=activeLayouts();
   canvas.dataset.fiberIds=JSON.stringify(labels.map(x=>x.fiber_id));
@@ -226,7 +232,8 @@ function updateMetadata(){
     nextReviewId()===null?'No unreviewed fibers remain in the current view.':'Press Next unreviewed to resume guided review.' :
     'Select a colored object. A: accept · R: reject · N: next unreviewed · Ctrl+Z / Ctrl+Y: undo / redo.';
   $('selected').textContent=selected?`Fiber ${selected.fiber_id}: ${decision}${reason?' · '+reason:''}`:guidance;
-  const showMeasurement=ready && ['review','branch'].includes(state.mode) && visible(selected);
+  const showMeasurement=ready && (state.mode==='inspection'?!!selected:
+    ['review','branch'].includes(state.mode) && visible(selected));
   const format=value=>value===null?'unavailable':Number(value.toPrecision(5))+' µm';
   const sampleNote=selected && selected.diameter_samples && !assets.diameterPoints[selected.fiber_id]?
     ' · Sample positions unavailable for this saved outline':'';
@@ -427,7 +434,8 @@ function points(){
   locatorCtx.clearRect(0,0,locator.width,locator.height);
   const scale=fit*Number(zoom.value)/100;
   const id=state.inspected??state.selected,obj=objects.get(id);
-  const active=ready && ['review','branch'].includes(state.mode) && visible(obj);
+  const active=ready && (state.mode==='inspection'?!!obj:
+    ['review','branch'].includes(state.mode) && visible(obj));
   canvas.dataset.guidedReview=String(state.guided);
   canvas.dataset.activeFiberId=ready && args.review_enabled!==false && state.mode==='review' &&
     state.inspected==null && state.guided && selectable(objects.get(state.selected))?String(state.selected):'';
@@ -452,7 +460,7 @@ function points(){
       previewCtx.restore();
       if(state.mode==='review' && !corrected && state.showCenterline)drawSamples(assets.centerlines[id],'rgba(12,24,42,.65)',size);
     }
-    if(state.mode==='review'){
+    if(['review','inspection'].includes(state.mode)){
       if(corrected && state.showCenterline)drawSavedCenterline(id,scale);
       else if(obj.centerline_locked && state.showCenterline){
         locatorCtx.fillStyle=SECTION_COLORS.unmodified;
@@ -470,6 +478,7 @@ function points(){
     }
   }
   if(correctionPreview())drawCorrection(scale);
+  window.maskEditor?.draw();
   if(!['outline','reference'].includes(state.mode) || !state.points.length)return;
   previewCtx.lineWidth=2/scale;previewCtx.strokeStyle=state.mode==='reference'?'#8f54e9':'#ffd43b';previewCtx.fillStyle=previewCtx.strokeStyle;previewCtx.beginPath();
   state.points.forEach((p,i)=>i?previewCtx.lineTo(...p):previewCtx.moveTo(...p));previewCtx.stroke();
@@ -600,26 +609,26 @@ function selectNext(direction=1){
 }
 function setMode(mode){if(!editable())return;const oldMode=state.mode;state.mode=mode;state.exclusionNotice='';state.correctionNotice='';state.resolving=false;state.inspected=null;state.overlapIds=[];
   $('review-options').open=false;
-  if(mode!=='review' && state.imageMode==='original')setImageMode('compare');
+  if(['branch','outline','reference','segmentation'].includes(mode) && state.imageMode==='original')setImageMode('compare');
   if(mode==='reference'){state.points=[];state.referenceContext=args.reference_context;}
-  if(mode==='review' && oldMode==='branch'){
+  if(['review','segmentation'].includes(mode) && oldMode==='branch'){
     const entry=state.correctionEntry;
     if(entry){state.selected=entry.selected;state.inspected=entry.inspected;}
     else if(visible(objects.get(state.selected)) && !selectable(objects.get(state.selected)))state.inspected=state.selected;
     state.correctionEntry=null;
   }else if(mode==='review' && state.guided){state.selected=nextReviewId();state.reviewInitialized=true;focusSelected();}
-  if(['reference','branch'].some(item=>item===oldMode || item===mode))paintRect([0,0,canvas.width,canvas.height]);
+  if(['reference','branch','segmentation'].some(item=>item===oldMode || item===mode))paintRect([0,0,canvas.width,canvas.height]);
   updateMetadata();if(mode==='review' && oldMode!=='branch')syncSelection();status(mode==='reference'?'Draw an independent reference boundary. Save reference boundary does not alter predictions.':mode==='outline'?'Trace one separated boundary, then Save outline. Backspace removes a vertex.':'Select a fiber to review.');}
-$('branchMode').onclick=()=>{
-  const id=state.inspected??state.selected;
+function enterBranch(id,from='review'){
   if(!editable() || !objects.get(id)?.branch_editable)return;
-  state.correctionEntry={selected:state.selected,inspected:state.inspected};
+  state.correctionEntry={selected:state.selected,inspected:state.inspected,from};
   state.selected=id;state.correctionTool='removeSection';state.showCorrectionNeighbors=false;
   clearCorrectionDraft();
   setMode('branch');
   focusSelected();
   enqueue('inspect_branch',{fiber_id:id});
-};
+}
+$('branchMode').onclick=()=>enterBranch(state.inspected??state.selected);
 for(const [id,instruction] of Object.entries(CORRECTION_TOOLS))$(id).onclick=()=>{
   state.correctionTool=id;controls();correctionStatus(instruction);
 };
@@ -674,10 +683,12 @@ $('resetCorrection').onclick=()=>{
 };
 $('cancelCorrection').onclick=()=>{
   const discarded=draftChanged();
+  const parentMode=state.correctionEntry?.from??'review';
   clearCorrectionDraft();
-  setMode('review');
+  setMode(parentMode);
   focusSelected();
-  correctionStatus(discarded?'Unapplied changes discarded. Returned to review.':'Returned to review.');
+  correctionStatus(discarded?'Unapplied centerline changes discarded.':
+    parentMode==='segmentation'?'Returned to segmentation editing.':'Returned to review.');
 };
 function draftChanged(){
   const {cuts,marks}=state.correctionDraft;
@@ -753,7 +764,7 @@ for(const id of visibilityOptions)$(id).onchange=e=>{
   paintRect(fullRect());updateMetadata();
 };
 $('imageMode').onchange=e=>setImageMode(e.target.value);
-$('opacity').oninput=e=>{state.opacity=Number(e.target.value);paintRect(fullRect());};
+$('opacity').oninput=e=>{state.opacity=Number(e.target.value);paintRect(fullRect());points();};
 $('split').oninput=e=>{
   state.split=e.target.value;
   styleSplit();resize();
@@ -910,6 +921,11 @@ $('overlap-id').onchange=e=>{
 originalCanvas.onclick=e=>{
   if(!ready || barrier())return;
   if(state.mode==='branch'){correctAt(e,originalCanvas);return;}
+  if(state.mode==='inspection'){
+    const hit=hitTest(e,originalCanvas);
+    if(hit?.id)inspect(objects.get(hit.id));
+    return;
+  }
   if(state.mode!=='review')return;
   const hit=hitTest(e,originalCanvas);
   if(!hit?.targets.length)return;
@@ -941,7 +957,11 @@ canvas.onpointerup=e=>{
     if(button===0)correctAt(e,canvas);
     return;
   }
-  if(id!==start.id)return;
+  if(state.mode==='inspection'){
+    if(button===0 && id && id===start.id)inspect(objects.get(id));
+    return;
+  }
+  if(state.mode!=='review' || id!==start.id)return;
   state.overlapIds=[];
   state.exclusionNotice='';
   if(targets.length>1){chooseOverlap(targets);return;}
@@ -973,6 +993,10 @@ canvas.onkeydown=originalCanvas.onkeydown=e=>{
   if(!state?.shortcuts || !ready)return;
   const key=e.key.toLowerCase();
   if((e.ctrlKey||e.metaKey) && ['z','y'].includes(key)){
+    if(state.mode==='segmentation'){
+      e.preventDefault();$(key==='y'||e.shiftKey?'maskRedo':'maskUndo').click();return;
+    }
+    if(state.mode==='inspection')return;
     if(state.mode==='reference'){
       e.preventDefault();if(key==='z' && editable()){state.points.pop();points();controls();}return;
     }
@@ -1044,6 +1068,7 @@ window.addEventListener('message',async event=>{
   let notice=data.message||'';
   if(state.inflight && data.ack_token===state.inflight.token){
     const {action}=state.inflight;
+    window.maskEditor?.acknowledge(data,state.inflight);
     diagnostic('save-confirmed',{action:state.inflight.action,success:data.event_ok,fiber_id:state.inflight.fiber_id});
     if(state.inflight.action==='outline' && data.event_ok){
       state.points=[];
@@ -1069,7 +1094,7 @@ window.addEventListener('message',async event=>{
         data.branch_preview?.fiber_id===state.selected){
       stageCleanup(data.branch_preview.cleanup_sections||[],state.inflight.cleanup_ratio);
     }
-    if(data.event_ok && state.guided && state.mode!=='branch' && ['undo','redo'].includes(state.inflight.action)){
+    if(data.event_ok && state.guided && state.mode==='review' && ['undo','redo'].includes(state.inflight.action)){
       state.reviewInitialized=false;state.syncCursorAfterRender=true;
     }
     state.inflight=null;
@@ -1149,6 +1174,7 @@ window.addEventListener('message',async event=>{
     if(state.repaintAfterReference){state.repaintAfterReference=false;paintRect([0,0,canvas.width,canvas.height]);points();}
     status(pending().length?saveStatus():state.exclusionNotice||state.correctionNotice||notice||'');
     if(state.syncCursorAfterRender && !pending().length){state.syncCursorAfterRender=false;syncSelection();}
+    window.maskEditor?.load();
     pump();
   }catch(error){if(id!==generation)return;ready=false;controls();status(error.message+' Review is disabled; refresh before editing.');}
 });

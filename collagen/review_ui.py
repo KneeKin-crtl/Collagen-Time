@@ -3,13 +3,16 @@ import json
 import sqlite3
 import uuid
 
+import numpy as np
 import pandas as pd
 import streamlit as st
+from scipy.ndimage import label
 
-from .editor import fiber_editor, editor_assets, editor_objects, label_sprite
+from .editor import fiber_editor, editor_assets, editor_objects, image_url, label_sprite
 from .export import csv_bytes
 from .feedback import CENTERLINE_LOCK_ACTIONS, FeedbackStore, fingerprint, feedback_directory, image_identity
 from .learning import retrain
+from .mask_editing import CONNECTIVITY
 from .review import ReviewSession
 from .id_labels import fiber_id_layout
 from .selection import select_baseline
@@ -78,6 +81,24 @@ def comparison_editor(result, review=None, image_name='', **kwargs):
                         id_sprites=[sprites[item['fiber_id']] for item in result.id_labels
                                     if sprites[item['fiber_id']]['sprite_key'] not in known_sprites],
                         fiber_id_labels=result.id_labels, **kwargs)
+
+
+def segmentation_preview(review, event):
+    if event.get('context') != review.context:
+        raise ValueError('Select a fiber in the current image review.')
+    parents, _, pieces, removed, changed = review.segmentation_draft(
+        event.get('ids'), event.get('operations'), restore=event.get('restore') is True)
+
+    def layer(piece):
+        mask, (y, x, _, _) = piece
+        rgba = np.full((*mask.shape, 4), 255, np.uint8)
+        rgba[..., 3] = mask.astype(np.uint8) * 255
+        return dict(x=x, y=y, image=image_url(rgba))
+
+    return dict(token=event['token'], revision=review.revision, changed=bool(changed),
+                ids=[obj['fiber_id'] for obj in parents], pieces=[layer(piece) for piece in pieces],
+                disconnected=any(label(mask, CONNECTIVITY)[1] > 1 for mask, _ in pieces),
+                removed=layer(removed) if removed is not None else None)
 
 
 def correction_notice(row, label):
@@ -151,6 +172,10 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
         st.caption(f'Object classifier: {model_name}. Original-image verification governs automatic measurement eligibility.')
         if result.parameters.get('retained_saved_segmentation'):
             st.caption('Using the saved candidate masks for this review. Current verification applies to those masks and your corrected paths.')
+    edit_key = 'segmentation-preview-' + key
+    if store.other_segmentation_analysis(review.image_key, key):
+        workspace.warning('This image has saved mask edits under other detection settings. Those edits are preserved. '
+                          'Restore the previous settings and run analysis to reopen them.')
     notice = st.session_state.get(notice_key, {})
     if notice.get('level') == 'warning':
         workspace.warning(notice['text'])
@@ -163,6 +188,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
     with workspace:
         event = comparison_editor(result, review=review, context=review.context,
                              branch_preview=branch_preview,
+                             segmentation_preview=st.session_state.get(edit_key), review_revision=review.revision,
                              client_key=st.session_state[client_key], policy_key=policy_key,
                              geometry_key=str(review._mask_signature),
                              hide_auto_exclusions=hide_auto_exclusions,
@@ -191,6 +217,9 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                     raise ValueError('Refresh image layers on the current review.')
                 st.session_state.pop('editor_assets_ack-' + asset_key, None)
                 selected = None
+            elif action == 'preview_segmentation':
+                st.session_state[edit_key] = segmentation_preview(review, event)
+                selected = None
             elif action in ('inspect_branch', 'preview_cleanup'):
                 if event.get('context') != review.context or type(event.get('fiber_id')) is not int:
                     raise ValueError('Select a fiber in the current image review.')
@@ -211,6 +240,10 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                 selected = save_reference_outline(review,event)
             else:
                 selected = review.handle_event(event, role)
+            if action == 'segmentation_edit' and selected:
+                st.session_state.pop(edit_key, None)
+                st.session_state.pop('archive', None)
+                st.session_state[selected_key] = selected
             if action in ('branch_correction', 'restore_detection', *CENTERLINE_LOCK_ACTIONS) or (selected and
                     event.get('action') in ('undo', 'redo') and type(event.get('root_id')) is int):
                 review.refresh()
@@ -234,6 +267,8 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
             message = ('Image layers restored.' if event.get('action') == 'request_assets' else
                        'Fiber selected for inspection.' if event.get('action') in ('select', 'inspect_branch') else
                        'Small branch preview ready.' if action == 'preview_cleanup' else
+                       '' if action == 'preview_segmentation' else
+                       'Segmentation saved. Review the new fibers before measurement.' if action == 'segmentation_edit' else
                        'Centerline locked.' if action == 'lock_centerline' else
                        'Centerline unlocked. Saved corrections are still protected.' if action == 'unlock_centerline' else
                        'Independent reference saved; predictions and measurements unchanged.' if event.get('action') == 'reference_outline' else

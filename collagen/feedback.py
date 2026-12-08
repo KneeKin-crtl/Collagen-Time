@@ -310,6 +310,40 @@ class FeedbackStore:
             self.bump(con)
         return obj['fiber_id']
 
+    def replace_masks(self, analysis_key, parents, children, role, token, revision):
+        """Retire the source masks and introduce all replacements in one event."""
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            if con.execute('SELECT 1 FROM events WHERE event_token=?', (token,)).fetchone():
+                return None
+            self.check_revision(con, revision)
+            self.assign_role(con, analysis_key, role)
+            first = con.execute('SELECT COALESCE(MAX(fiber_id),0)+1 FROM objects WHERE analysis_key=?',
+                                (analysis_key,)).fetchone()[0]
+            for fiber_id, child in enumerate(children, first):
+                self.insert_object(con, analysis_key, {**child, 'fiber_id': fiber_id})
+            anchor, *others = parents
+            context = dict(segmentation_parents=[o['object_key'] for o in others],
+                           segmentation_children=[o['object_key'] for o in children])
+            self.event(con, analysis_key, anchor, 'segmentation_edit', anchor['manual_classification'],
+                       0, 'not_detected', None, token, selection_context=context)
+            self.set_segmentation_activity(con, context, applied=True)
+            self.bump(con)
+        return first
+
+    @staticmethod
+    def set_segmentation_activity(con, context, *, applied):
+        con.executemany('UPDATE objects SET active=? WHERE object_key=?',
+                        [(int(not applied), key) for key in context['segmentation_parents']] +
+                        [(int(applied), key) for key in context['segmentation_children']])
+
+    def other_segmentation_analysis(self, image_key, analysis_key):
+        with self.connect() as con:
+            return con.execute("""SELECT 1 FROM objects o JOIN analyses a USING (analysis_key)
+                                  WHERE a.image_key=? AND a.analysis_key<>? AND o.active=1
+                                  AND json_type(o.measurement, '$._segmentation_roots') IS NOT NULL LIMIT 1""",
+                               (image_key, analysis_key)).fetchone() is not None
+
     @staticmethod
     def history_stacks(con, analysis_key):
         """Replay audit links, including legacy Undo records, into two stacks.
@@ -321,7 +355,7 @@ class FeedbackStore:
         undo, redo = [], []
         for row in con.execute('SELECT * FROM events WHERE analysis_key=? ORDER BY event_id', (analysis_key,)):
             event = dict(row)
-            if event['action'] in ('classification', 'outline', 'branch_correction', 'restore_detection', *CENTERLINE_LOCK_ACTIONS):
+            if event['action'] in ('classification', 'outline', 'branch_correction', 'restore_detection', 'segmentation_edit', *CENTERLINE_LOCK_ACTIONS):
                 undo.append((event, event['event_id']))
                 redo.clear()
             elif event['action'] in ('undo', 'redo'):
@@ -361,6 +395,8 @@ class FeedbackStore:
                        event['automatic_classification'], event['model_id'], token or uuid.uuid4().hex, head,
                        json.loads(event['selection_context']) if event.get('selection_context') else None,
                        centerline_locked=lock)
+            if event['action'] == 'segmentation_edit':
+                self.set_segmentation_activity(con, json.loads(event['selection_context']), applied=action == 'redo')
             self.bump(con)
         return True
 

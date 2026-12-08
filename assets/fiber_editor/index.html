@@ -8,6 +8,37 @@
 </head>
 <body>
 <div class="workbench" id="workbench">
+<div class="tools interaction-modes">
+ <label for="interactionMode">Interaction Mode</label>
+ <select id="interactionMode">
+  <option value="review">Fiber Review</option>
+  <option value="segmentation">Fiber Segmentation &amp; Editing</option>
+  <option value="outline">Manual Fiber Outline</option>
+  <option value="inspection">Measurement Inspection</option>
+ </select>
+</div>
+<div id="mask-tools" class="tools" hidden aria-label="Fiber segmentation tools">
+ <div class="button-row" role="group" aria-label="Mask editing">
+  <button data-mask-tool="select">Select fiber or segment</button>
+  <button data-mask-tool="cut">Split fiber</button>
+  <button id="maskSeparate">Separate disconnected components</button>
+  <button data-mask-tool="remove">Remove segment</button>
+  <button data-mask-tool="merge">Merge segments</button>
+  <button data-mask-tool="add">Add to fiber boundary</button>
+  <button data-mask-tool="erase">Remove from fiber boundary</button>
+  <button id="maskRestoreSegment">Restore segment</button>
+ </div>
+ <div class="button-row" role="group" aria-label="Segmentation history">
+  <label>Brush radius <input id="maskBrush" type="range" min="1" max="50" value="3"> <output id="maskBrushSize">3 px</output></label>
+  <button id="maskRestoreOriginal">Restore original segmentation</button>
+  <button id="maskUndo">Undo</button>
+  <button id="maskRedo">Redo</button>
+  <button id="maskSave" class="action">Save corrections</button>
+  <button id="maskCancel">Cancel changes</button>
+  <button id="advancedCenterline">Advanced centerline correction</button>
+ </div>
+ <div id="mask-instruction" role="status"></div>
+</div>
 <div id="review-tools" class="tools" aria-label="Fiber review tools">
  <div id="classification-tools" class="button-row" role="group" aria-label="Classification controls">
   <button id="accept" class="action">Accept <kbd>A</kbd></button>
@@ -151,5 +182,6 @@
 </details>
 </div>
 <script src="editor.js"></script>
+<script src="mask-editor.js"></script>
 </body>
 </html>

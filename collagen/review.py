@@ -11,6 +11,7 @@ from .exclusions import (BOUNDARY_REASON, LENGTH_REASON, MINIMUM_FIBER_LENGTH_NM
                          automatic_exclusion_rows, below_minimum_length, boundary_metadata,
                          boundary_rows, overlap_pixels)
 from .feedback import fingerprint, image_identity, pack_mask, unpack_mask
+from .mask_editing import build_draft, cropped
 from .geometry import measure, path_graph, skeleton_graph
 from .branches import (DEFAULT_CLEANUP_RATIO, assess_branches, centerline_sections,
                        cleanup_ratio, remove_sections)
@@ -188,13 +189,16 @@ class ReviewSession:
             revisions = {obj['measurement']['correction_root_id']: obj for obj in active
                          if 'correction_root_id' in obj['measurement']}
             self.replaced_roots = {root for root, obj in revisions.items() if not obj['measurement'].get('_restore_detection')}
+            self.replaced_roots.update(obj['fiber_id'] for obj in stored if not obj['active'] and obj['kind'] == 'detected')
+            self.stored_objects = stored
             self.objects = [obj for obj in active if obj['fiber_id'] not in self.replaced_roots
                             and ('correction_root_id' not in obj['measurement']
                                  or obj is revisions[obj['measurement']['correction_root_id']]
                                  and not obj['measurement'].get('_restore_detection'))]
             roots = {obj['measurement'].get('correction_root_id') for obj in stored}
+            roots.update(fid for obj in stored for fid in obj['measurement'].get('_segmentation_sources', []))
             self.branch_history = [obj for obj in stored if 'correction_root_id' in obj['measurement']
-                                   or obj['fiber_id'] in roots]
+                                   or '_segmentation_roots' in obj['measurement'] or obj['fiber_id'] in roots]
             self.model = self.store.active_model()
             if before == self.store.revision:
                 self.revision = before
@@ -231,7 +235,7 @@ class ReviewSession:
             row.update(self.detected_shape.get(obj['fiber_id'], {}))
             row.update(boundary_metadata(obj['bbox'], b.original.shape, margin, enabled=boundary_enabled))
             boundary = row['boundary_excluded']
-            if obj['kind'] == 'manual' and not boundary:
+            if obj['kind'] == 'manual' and not boundary and '_segmentation_roots' not in row:
                 y0, x0, y1, x1 = obj['bbox']
                 boundary = bool(np.any(self.boundary_mask[y0:y1, x0:x1] & unpack_mask(obj['mask'], obj['bbox'])))
             if boundary:
@@ -254,7 +258,7 @@ class ReviewSession:
             row['centerline_source'] = ('manual_correction' if '_centerline_paths_xy' in row else
                                         'legacy_correction' if row['manual_branch_correction'] else
                                         'manual_outline' if obj['kind'] == 'manual' else 'automatic_detection')
-            pending_correction = row['manual_branch_correction'] and manual is None
+            pending_correction = (row['manual_branch_correction'] or row.get('manual_segmentation_edit')) and manual is None
             decision = 'rejected' if pending_correction else manual or automatic
             row.update(image_id=self.image_name, fiber_id=obj['fiber_id'],
                        review_status='accepted' if decision == 'accepted' else 'review_required',
@@ -276,7 +280,8 @@ class ReviewSession:
             rows.append(row)
         by_id = {r['fiber_id']: r for r in rows}
         manuals = [o for o in self.objects if o['kind'] == 'manual']
-        visible_manuals = [o for o in manuals if not by_id[o['fiber_id']]['boundary_excluded']]
+        visible_manuals = [o for o in manuals if not by_id[o['fiber_id']]['boundary_excluded']
+                           or '_segmentation_roots' in o['measurement']]
         overlaps = {}
         for obj in self.objects:
             # An outline replaces only its own pixels in the review layer. The
@@ -293,7 +298,7 @@ class ReviewSession:
                     overlaps.setdefault(other_id, set()).add(fid)
                 row.update(classification='rejected', review_status='review_required', decision_source='manual_outline')
                 row['qc_flags'] = ';'.join(filter(None, [row['qc_flags'], 'superseded_by_manual_outline']))
-        signature = tuple((o['fiber_id'], o['mask_key']) for o in visible_manuals)
+        signature = (tuple(sorted(self.replaced_roots)), tuple((o['fiber_id'], o['mask_key']) for o in visible_manuals))
         if signature != self._mask_signature:
             self._labels = b.labels.copy() if visible_manuals or self.replaced_roots else b.labels
             if self.replaced_roots:
@@ -365,7 +370,8 @@ class ReviewSession:
             table['manual_accept_eligible'] = (table.measurement_status.eq('measurable') & evidence_measurable
                                                & ~table.length_excluded)
             ineligible = excluded | ~evidence_measurable | (status.ne('high') & table.manual_classification.isna())
-            branch_edited = table.get('manual_branch_correction', pd.Series(False, index=table.index)).eq(True)
+            branch_edited = (table.get('manual_branch_correction', pd.Series(False, index=table.index)).eq(True)
+                             | table.get('manual_segmentation_edit', pd.Series(False, index=table.index)).eq(True))
             table['automatic_decision'] = np.select(
                 [excluded, table.measurement_status.ne('measurable') | status.ne('high')
                  | branch_edited],
@@ -429,7 +435,8 @@ class ReviewSession:
             parameters['review']['measurement_policy'] = ('Only selected measurable fibers; configurable mean-width, '
                 'length, physical area, border, original-image evidence and research-range gates. '
                 'Prior manual approvals are retained in history if eligibility changes.')
-        mask = labels > 0 if self.replaced_roots else b.mask
+        edited_masks = any(o['measurement'].get('manual_segmentation_edit') for o in manuals)
+        mask = labels > 0 if self.replaced_roots or edited_masks else b.mask
         return Analysis(b.original, mask, labels, annotation, table, summary, parameters,
                         baseline_labels=b.labels, manual_masks=manual_masks, id_labels=id_labels,
                         centerlines=centerlines, diameter_points=diameter_points, branch_history=self.branch_history,
@@ -518,6 +525,15 @@ class ReviewSession:
         m = measure(mask, 1., b.parameters['endpoint_exclusion_px'], centerline_paths=centerline_paths)
         if correction is None and below_minimum_length(m['length_um'] * b.parameters['calibration_um_per_px'], self.minimum_length_um):
             raise ValueError(LENGTH_REASON)
+        obj = self.measure_mask_edit(mask, bbox, m, correction)
+        context = (dict(filters=self.filters.parameters(),calibration_um_per_px=b.parameters['calibration_um_per_px'])
+                   if self.filters is not None else None)
+        return self.store.add(self.analysis_key, obj, role, token, self.revision, selection_context=context,
+                              action='branch_correction' if correction else 'outline')
+
+    def measure_mask_edit(self, mask, bbox, m, correction, *, normalized=None):
+        y0, x0, y1, x1 = bbox
+        b = self.baseline
         flags, status = classify(m, False, int(mask.sum()), b.parameters['min_area_px'])
         overlap = overlap_pixels(mask, bbox, b.parameters['exclusion_regions_xyxy'])
         if overlap:
@@ -538,15 +554,10 @@ class ReviewSession:
         if correction:
             row.update(correction)
         mask_key = fingerprint(self.image_key, bbox, pack_mask(mask))
-        obj = dict(object_key=fingerprint(self.analysis_key, 'manual', uuid.uuid4().hex),
+        return dict(object_key=fingerprint(self.analysis_key, 'manual', uuid.uuid4().hex),
                    mask_key=mask_key, kind='manual', bbox=bbox, mask=mask, measurement=row,
-                   features=object_features(mask, normalize(b.original)[y0:y1,x0:x1], row),
+                   features=object_features(mask, (normalize(b.original) if normalized is None else normalized)[y0:y1,x0:x1], row),
                    original_classification='not_detected')
-        context = (dict(filters=self.filters.parameters(),calibration_um_per_px=b.parameters['calibration_um_per_px'])
-                   if self.filters is not None else None)
-        return self.store.add(self.analysis_key, obj, role, token, self.revision, selection_context=context,
-                              action='branch_correction' if correction else 'outline')
-
     def correction_target(self, fiber_id):
         obj = next((item for item in self.objects if item['fiber_id'] == fiber_id), None)
         rows = self.result.table
@@ -706,6 +717,87 @@ class ReviewSession:
         self.store.add(self.analysis_key, marker, role, token, self.revision, action='restore_detection')
         return root['fiber_id']
 
+    def segmentation_draft(self, ids, operations, *, restore=False):
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 16 or any(type(i) is not int for i in ids):
+            raise ValueError('Select one or more fibers to edit.')
+        if len(set(ids)) != len(ids):
+            raise ValueError('Select each fiber once.')
+        current = {o['fiber_id']: o for o in self.objects}
+        stored = {o['fiber_id']: o for o in self.stored_objects}
+        if not all(fid in current for fid in ids):
+            raise ValueError('Select a fiber in the current segmentation.')
+
+        def roots(obj):
+            row = obj['measurement']
+            if '_segmentation_roots' in row:
+                return row['_segmentation_roots']
+            legacy = row.get('correction_root_id')
+            return roots(stored[legacy]) if legacy is not None and legacy != obj['fiber_id'] else [obj['fiber_id']]
+
+        selected = [current[fid] for fid in ids]
+        original_ids = {fid for obj in selected for fid in roots(obj)}
+        if restore:
+            while True:
+                selected = [obj for obj in current.values() if original_ids.intersection(roots(obj))]
+                family = {fid for obj in selected for fid in roots(obj)}
+                if family == original_ids:
+                    break
+                original_ids = family
+            if all(obj['fiber_id'] in original_ids for obj in selected):
+                raise ValueError('This selection already uses its original segmentation.')
+        if any(obj['centerline_locked'] for obj in selected):
+            raise ValueError('Use Correct in Fiber Review to unlock the saved centerline before editing its mask.')
+        labels = self.result.labels
+        for obj in selected:
+            y0, x0, y1, x1 = obj['bbox']
+            mask = unpack_mask(obj['mask'], obj['bbox'])
+            if not np.array_equal(mask, labels[y0:y1, x0:x1] == obj['fiber_id']):
+                raise ValueError('This fiber overlaps a different outline. Resolve the overlap before editing.')
+        ids = [obj['fiber_id'] for obj in selected]
+        source_ids = sorted(original_ids) if restore else ids
+        sources = [(unpack_mask(stored[fid]['mask'], stored[fid]['bbox']), stored[fid]['bbox'])
+                   for fid in source_ids]
+        if restore:
+            # Restore separate original masks, including before a merge.
+            pieces = sources
+            removed = None
+            changed = True
+        else:
+            parts, union, bbox = build_draft(sources, operations, labels.shape)
+            edited = np.logical_or.reduce(parts)
+            pieces = [cropped(part, bbox[:2]) for part in parts]
+            removed = cropped(union & ~edited, bbox[:2]) if (union & ~edited).any() else None
+            changed = len(ids) > 1 or len(parts) != 1 or not np.array_equal(edited, union)
+        for mask, bbox in pieces:
+            a, b, c, d = bbox
+            if np.any(mask & ~np.isin(labels[a:c, b:d], [0, *ids])):
+                raise ValueError('This edit would overlap a different fiber. Reduce the brush or select it for merging.')
+        return selected, sorted(original_ids), pieces, removed, changed
+
+    def commit_segmentation(self, event, role):
+        if event.get('revision') != self.revision:
+            raise ValueError('The review changed after the preview. Preview the edit again before saving.')
+        restore = event.get('restore') is True
+        parents, original_ids, pieces, _, changed = self.segmentation_draft(
+            event.get('ids'), event.get('operations'), restore=restore)
+        if not changed:
+            raise ValueError('Make a change to the mask before saving.')
+        ids = [o['fiber_id'] for o in parents]
+        legacy_roots = {o['measurement'].get('correction_root_id') for o in parents} - {None}
+        # Retire legacy revisions too, so removing the latest revision cannot
+        # expose its older automatic mask or an obsolete branch correction.
+        retire = parents + [o for o in self.stored_objects if o['active'] and o['fiber_id'] not in ids
+                            and (o['fiber_id'] in legacy_roots
+                                 or o['measurement'].get('correction_root_id') in legacy_roots)]
+        details = dict(manual_segmentation_edit=True, _segmentation_sources=ids,
+                       _segmentation_roots=original_ids, segmentation_operations=event['operations'],
+                       segmentation_restoration=restore)
+        normalized = normalize(self.baseline.original)
+        children = [self.measure_mask_edit(mask, bbox, measure(
+            mask, 1., self.baseline.parameters['endpoint_exclusion_px']), details, normalized=normalized)
+                    for mask, bbox in pieces]
+        return self.store.replace_masks(self.analysis_key, retire, children, role, event['token'], self.revision)
+
     def handle_event(self, event, role):
         if not isinstance(event, dict) or event.get('context') != self.context:
             raise ValueError('This click belongs to an older image or review. Click again on the current image.')
@@ -728,6 +820,8 @@ class ReviewSession:
                 return self.correct_sections(fiber_id, event['sections'], role, event['token'],
                                              cleaned=event.get('cleaned_sections'), ratio=event.get('cleanup_ratio'))
             return self.correct_branch(fiber_id, event.get('branch'), role, event['token'])
+        if event.get('action') == 'segmentation_edit':
+            return self.commit_segmentation(event, role)
         if event.get('action') == 'outline':
             return self.add_outline(event.get('points'), role, event['token'])
         if event.get('action') not in ('toggle', 'accept', 'reject'):
