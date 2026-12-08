@@ -13,9 +13,11 @@ from .visualization import annotate
 from .exclusions import (MINIMUM_FIBER_LENGTH_NM, automatic_exclusion_rows, below_minimum_length, boundary_metadata,
                          boundary_rows, overlap_pixels, validate_regions)
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
-from .verification import VerificationSettings, verification_counts, verify_candidates, with_evidence
+from .verification import (VERIFICATION_VERSION, VerificationSettings, verification_counts,
+                           verification_gate, verify_candidates, with_evidence)
 
-COLUMNS = ["image_id", "fiber_id", "calibration_um_per_px", "area_px", "length_um", "mean_diameter_um", "diameter_sd_um", "diameter_samples", "endpoints", "border_touch", "boundary_excluded", "boundary_distance_px", "boundary_sides", "crossing_merge", "review_status", "qc_flags", "diameter_method", "excluded_region", "exclusion_overlap_px", *FIELDS]
+DETECTION_FIELDS = ('candidate_threshold_px', 'candidate_morphology_added_px')
+COLUMNS = ["image_id", "fiber_id", "calibration_um_per_px", "area_px", "length_um", "mean_diameter_um", "diameter_sd_um", "diameter_samples", "endpoints", "border_touch", "boundary_excluded", "boundary_distance_px", "boundary_sides", "crossing_merge", "review_status", "qc_flags", "diameter_method", "excluded_region", "exclusion_overlap_px", *FIELDS, *DETECTION_FIELDS]
 DISTANCE_FIELDS = ['length', 'mean_diameter', 'diameter_sd']
 PIXEL_COLUMNS = [c.replace('_um', '_px') for c in COLUMNS if c != 'calibration_um_per_px']
 
@@ -69,18 +71,16 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
     restored_boundary_pixels = 0
     # Remember complete boundary components from before opening/closing.
     # Opening can erase a narrow connection to the edge or split the candidate.
-    if exclude_boundary and isinstance(segmenter, ThresholdSegmenter) and (segmenter.opening_radius or segmenter.closing_radius):
-        raw = segmenter.threshold_mask(gray)
+    raw = segmenter.threshold_mask(gray) if isinstance(segmenter, ThresholdSegmenter) else None
+    mask = segmenter.apply_morphology(raw) if raw is not None else np.asarray(segmenter(gray))
+    if raw is not None and exclude_boundary and (segmenter.opening_radius or segmenter.closing_radius):
         strip = boundary_margin_px + 1
         raw_labels, _ = detect(raw)
         edge_ids = np.unique(np.concatenate((raw_labels[:strip].ravel(), raw_labels[-strip:].ravel(),
                                              raw_labels[:, :strip].ravel(), raw_labels[:, -strip:].ravel())))
         protected = np.isin(raw_labels, edge_ids[edge_ids != 0])
-        processed = segmenter.apply_morphology(raw)
-        restored_boundary_pixels = int(np.count_nonzero(protected & ~processed))
-        mask = processed | protected
-    else:
-        mask = np.asarray(segmenter(gray))
+        restored_boundary_pixels = int(np.count_nonzero(protected & ~mask))
+        mask |= protected
     if mask.shape != gray.shape or mask.dtype != bool:
         raise ValueError("Segmenter must return a boolean mask at original resolution.")
     labels, regions = detect(mask)
@@ -88,6 +88,7 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
     for region in regions:
         component = region.image
         y0, x0, y1, x1 = region.bbox
+        threshold_pixels = int(np.count_nonzero(component & raw[y0:y1, x0:x1])) if raw is not None else None
         boundary = boundary_metadata(region.bbox, mask.shape, boundary_margin_px, enabled=exclude_boundary)
         excluded = boundary['boundary_excluded']
         if excluded:
@@ -113,6 +114,8 @@ def analyze_pixels(image, image_id="image", segmenter=None, sigma=0.0, min_area=
                          endpoints=json.dumps([[int(x + x0), int(y + y0)] for y, x in m['endpoints']]),
                          crossing_merge=bool(m['junctions']), review_status=status,
                          qc_flags=';'.join(flags), diameter_method='' if excluded else '2x_distance_transform_approximation',
+                         candidate_threshold_px=threshold_pixels,
+                         candidate_morphology_added_px=int(region.area)-threshold_pixels if threshold_pixels is not None else None,
                          excluded_region=bool(overlap), exclusion_overlap_px=overlap, **boundary, **shape_features(component, m, region)))
         objects.append((region.label, component if excluded else m['skeleton'],
                         region.centroid, status == 'accepted', (y0, x0)))
@@ -158,9 +161,13 @@ def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMU
     evidence = verify_candidates(pixels.original, pixels.labels, table, centerlines, verification,
                                  bright=pixels.parameters['segmentation'].get('bright', False))
     table = with_evidence(table, evidence)
-    table['verification_excluded'] = table.verification_status.eq('low')
+    gates = [verification_gate(row) for row in table.to_dict('records')]
+    table['verification_gate_status'] = [gate[0] for gate in gates]
+    table['verification_gate_reason'] = ['' if gate[0] == 'high' else gate[2] for gate in gates]
+    table['verification_excluded'] = table.verification_gate_status.eq('low')
     excluded = automatic_exclusion_rows(table)
-    table['verification_pending'] = table.verification_status.eq('intermediate') & table.review_status.eq('accepted') & ~excluded
+    table['verification_pending'] = (table.verification_gate_status.isin(('unavailable', 'intermediate'))
+                                     & table.review_status.eq('accepted') & ~excluded)
     table.loc[excluded | table.verification_pending, 'review_status'] = 'review_required'
     accepted = table[counted_candidates(table)]
     summary = {'candidate_count': len(table), 'accepted_isolated_count': len(accepted),
@@ -173,6 +180,7 @@ def calibrate_analysis(pixels, calibration, render=True, *, min_length_nm=MINIMU
                'accepted_mean_length_um': float(accepted.length_um.mean()),
                'accepted_mean_diameter_um': float(accepted.mean_diameter_um.mean())}
     parameters = {**pixels.parameters, 'calibration_um_per_px': float(calibration),
+                  'verification_version': VERIFICATION_VERSION,
                   'minimum_fiber_length_nm': float(min_length_nm), 'verification_settings': verification.parameters()}
     id_labels = fiber_id_layout(pixels.labels, table) if render else None
     annotated = None

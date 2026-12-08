@@ -117,7 +117,7 @@ def editor_objects(table):
         short = bool(row.get('length_excluded', False))
         verification_excluded = bool(row.get('verification_excluded', False))
         verification_reviewable = bool(row.get('verification_reviewable', False))
-        verification_reason = row.get('verification_reason', '').replace(';', ' · ')
+        verification_reason = (row.get('verification_gate_reason') or row.get('verification_reason', '')).replace(';', ' · ')
         exclusion = BOUNDARY_REASON if boundary else LENGTH_REASON if short else None
         if verification_excluded and not exclusion:
             exclusion = verification_reason
@@ -150,7 +150,8 @@ def editor_objects(table):
         except (TypeError,ValueError):
             saved_event=0
         verification = {name: float(row['verification_' + name]) if pd.notna(row.get('verification_' + name)) else None
-                        for name in ('confidence', 'contrast', 'evidence', 'ridge_support')}
+                        for name in ('confidence', 'contrast', 'evidence', 'ridge_support', 'cross_section_support',
+                                     'cross_section_samples', 'samples')}
         objects.append(dict(fiber_id=int(row['fiber_id']), accepted=bool(included),
                             approved=state in ('automatic_accepted', 'manual_accepted'),
                             review_state=state,
@@ -163,7 +164,7 @@ def editor_objects(table):
                             locked_exclusion=exclusion,
                             verification_excluded=verification_excluded,
                             verification_reviewable=verification_reviewable,
-                            verification_status=row.get('verification_status', 'disabled'),
+                            verification_status=row.get('verification_gate_status', row.get('verification_status', 'unavailable')),
                             verification_reason=verification_reason,
                             verification=verification,
                             guided_eligible=not exclusion and
@@ -174,6 +175,12 @@ def editor_objects(table):
                             diameter_samples=int(row.get('diameter_samples', 0)),
                             endpoints=json.loads(row.get('endpoints', '[]')),
                             category=category, automatic_category=automatic,
+                            automatic_decision=row.get('automatic_decision'),
+                            classifier_suggestion=row.get('automatic_classification'),
+                            source=row.get('object_source', 'detected'),
+                            area_px=int(row.get('area_px', 0)),
+                            threshold_px=int(row['candidate_threshold_px']) if pd.notna(row.get('candidate_threshold_px')) else None,
+                            morphology_px=int(row['candidate_morphology_added_px']) if pd.notna(row.get('candidate_morphology_added_px')) else None,
                             manual=manual if isinstance(manual,str) else None,
                             saved_event=saved_event,
                             can_accept=bool(finite and not hard and not exclusion

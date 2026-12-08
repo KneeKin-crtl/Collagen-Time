@@ -20,7 +20,10 @@ def table(**changes):
              length_um=5.,mean_diameter_um=.2,diameter_sd_um=.01,diameter_samples=30,
              border_touch=False,crossing_merge=False,excluded_region=False,qc_flags='',
              automatic_classification='accepted',manual_classification=None,
-             classification='accepted',review_status='accepted',decision_source='baseline',model_version='baseline')
+             classification='accepted',review_status='accepted',decision_source='baseline',model_version='baseline',
+             verification_status='high',verification_confidence=100.,verification_contrast=.4,
+             verification_evidence=1.,verification_ridge_support=1.,verification_cross_section_support=1.,
+             verification_cross_section_samples=12,verification_measurement_supported=True)
     return pd.DataFrame([{**row,**changes}])
 
 
@@ -123,6 +126,24 @@ def test_unvalidated_noise_suggestion_is_auditable_and_human_can_override():
     assert row.selection_category=='noise' and 'unvalidated' in row.quality_flags
     source['manual_classification']='accepted'
     assert apply_selection(source,SelectionFilters()).selection_category.iloc[0]=='accepted'
+
+
+@pytest.mark.parametrize('missing', [
+    {'verification_confidence': None}, {'verification_ridge_support': np.nan}, {'verification_status': 'disabled'},
+    {'verification_cross_section_samples': 0}, {'verification_measurement_supported': False},
+])
+@pytest.mark.parametrize('model', ['baseline', 'example-model'])
+def test_missing_verification_blocks_baseline_model_and_manual_measurement(missing, model):
+    candidates = table(model_version=model, **missing)
+    row = apply_selection(candidates, SelectionFilters()).iloc[0]
+    assert row.automatic_classification == 'accepted'
+    assert row.automatic_decision == 'requires_review'
+    assert row.verification_gate_status == 'unavailable'
+    assert not row.included_in_measurement_statistics and not row.verification_excluded
+    candidates['manual_classification'] = 'accepted'
+    manual = apply_selection(candidates, SelectionFilters()).iloc[0]
+    assert manual.manual_classification == 'accepted'
+    assert not manual.manual_accept_eligible and not manual.included_in_measurement_statistics
 
 
 @pytest.mark.parametrize('kwargs',[{'min_width_px':-1},{'min_area_um2':float('nan')},

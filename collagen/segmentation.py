@@ -3,7 +3,9 @@ from typing import Protocol
 import numpy as np
 from skimage import filters, morphology
 from skimage.measure import label
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import binary_fill_holes, gaussian_filter
+
+SEGMENTATION_VERSION = 2
 
 
 class Segmenter(Protocol):
@@ -21,6 +23,7 @@ class ThresholdSegmenter:
     background_sigma_px: float = 0.0
     low_threshold: float = 0.2
     high_threshold: float = 0.5
+    preserve_open_gaps: bool = True
 
     def __call__(self, image):
         return self.apply_morphology(self.threshold_mask(image))
@@ -63,6 +66,10 @@ class ThresholdSegmenter:
             mask = morphology.binary_opening(mask, morphology.disk(self.opening_radius))
         if self.closing_radius:
             closed = morphology.binary_closing(mask, morphology.disk(self.closing_radius))
+            if self.preserve_open_gaps:
+                # Only repair enclosed holes. Closing across open background
+                # can join arms of one curved component as well as two fibers.
+                return mask | (closed & binary_fill_holes(mask))
             # Keep closing repairs within a single pre-closing component.
             before = label(mask, connectivity=2)
             after = label(closed, connectivity=2)
@@ -79,4 +86,6 @@ def segmentation_parameters(segmenter):
     if not segmenter.background_sigma_px:parameters.pop('background_sigma_px')
     if segmenter.method!='hysteresis':
         parameters.pop('low_threshold');parameters.pop('high_threshold')
+    if not segmenter.closing_radius or not segmenter.preserve_open_gaps:
+        parameters.pop('preserve_open_gaps')
     return parameters

@@ -101,7 +101,13 @@
  <span class="selection-key">Selected outline</span>
  <span>Dark line and rings: centerline and endpoints</span><span>Cyan: saved corrected centerline</span><span>Gold: diameter sample positions</span>
 </div>
-<details id="diagnostic-panel" hidden><summary>Click diagnostics (local, last 40 records)</summary><pre id="click-log"></pre></details>
+<details id="diagnostic-panel" hidden>
+ <summary>Click diagnostics</summary>
+ <form id="diagnostic-search"><label>Inspect object ID <input id="diagnostic-id" type="number" min="1" step="1" required></label>
+ <button type="submit">Inspect</button></form>
+ <pre id="diagnostic-evidence" aria-live="polite"></pre>
+ <details><summary>Recent interactions</summary><pre id="click-log"></pre></details>
+</details>
 <script src="editor.js"></script>
 </body>
 </html>

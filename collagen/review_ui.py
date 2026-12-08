@@ -63,6 +63,10 @@ def comparison_editor(result, review=None, image_name='', **kwargs):
     known_sprites = set(acknowledged.get('sprites', ()))
     reviewable = reviewable_candidates(result.table)
     return fiber_editor(**payload, asset_key=asset_key, objects=editor_objects(result.table),
+                        analysis_method=dict(segmentation=result.parameters.get('segmentation', {}),
+                            smoothing_px=result.parameters.get('sigma_px', 0),
+                            classifier=result.parameters.get('review', {}).get('active_model', 'baseline'),
+                            verification_version=result.parameters.get('verification_version')),
                         review_colors=REVIEW_COLORS, review_opacity=REVIEW_OPACITY,
                         source_image=dict(name=image_name or getattr(review,'image_name',''),
                             sha256=result.parameters.get('source_sha256',''),
@@ -87,7 +91,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
         cached = st.session_state.get('_active_review')
         store = (cached.store if cached is not None and cached.store.directory == feedback_directory()
                  else FeedbackStore())
-        if (cached is None or cached.baseline is not baseline or cached.image_name != image_name
+        if (cached is None or cached.source_baseline is not baseline or cached.image_name != image_name
                 or cached.store.path != store.path):
             review = ReviewSession(baseline, store, image_name, source_sha, filters=filters, render=False)
             st.session_state['_active_review'] = review
@@ -145,7 +149,9 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
     if notice:
         getattr(st, notice['level'])(notice['text'])
     model_name = review.model['model_id'][:12] if review.model else 'baseline rules'
-    st.caption(f'Object classifier: {model_name}.')
+    st.caption(f'Object classifier: {model_name}. Original-image verification governs automatic measurement eligibility.')
+    if result.parameters.get('retained_saved_segmentation'):
+        st.caption('Using the saved candidate masks for this review. Current verification applies to those masks and your corrected paths.')
     client_key = 'review_client-' + key
     if client_key not in st.session_state:
         st.session_state[client_key] = uuid.uuid4().hex

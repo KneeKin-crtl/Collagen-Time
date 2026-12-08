@@ -16,17 +16,51 @@ from .branches import (DEFAULT_CLEANUP_RATIO, assess_branches, centerline_sectio
                        cleanup_ratio, remove_sections)
 from .morphology import DEFAULTS, FIELDS, exclusion_reasons, shape_features
 from .learning import object_features, predict
-from .pipeline import Analysis, DISTANCE_FIELDS
+from .pipeline import Analysis, DETECTION_FIELDS, DISTANCE_FIELDS, analyze_pixels, calibrate_analysis
+from .segmentation import ThresholdSegmenter
 from .preprocessing import normalize
 from .quality import classify, counted_candidates, review_states, reviewable_candidates
 from .visualization import COUNTED_COLOR, EXCLUDED_COLOR
 from .id_labels import fiber_id_layout, fiber_id_layer, composite_id_layer
 from .selection import apply_selection
-from .verification import (FIELDS as VERIFICATION_FIELDS, VerificationSettings,
-                           verification_counts, verify_candidates, with_evidence)
+from .verification import (FIELDS as VERIFICATION_FIELDS, VERIFICATION_VERSION, VerificationSettings,
+                           current_evidence, verification_counts, verification_gate, verify_candidates, with_evidence)
 
 PIXEL_SETTINGS = ('segmentation', 'sigma_px', 'min_area_px', 'endpoint_exclusion_px',
                   'exclusion_regions_xyxy', 'exclusion_policy')
+
+
+def review_parameters(baseline):
+    settings = {k: baseline.parameters[k] for k in PIXEL_SETTINGS}
+    margin = baseline.parameters.get('boundary_margin_px', 0)
+    if margin:
+        settings['boundary_margin_px'] = margin
+    if not baseline.parameters.get('exclude_boundary', True):
+        settings['exclude_boundary'] = False
+    if baseline.parameters.get('restored_boundary_pixels'):
+        settings['preserve_boundary_components'] = True
+    return settings
+
+
+def reopen_saved_closing(baseline, store, image_key, image_name):
+    params = baseline.parameters
+    segmentation = params['segmentation']
+    if not segmentation.get('preserve_open_gaps'):
+        return baseline
+    previous = {name: value for name, value in segmentation.items() if name != 'preserve_open_gaps'}
+    if not store.has_review_for_settings(image_key, {**review_parameters(baseline), 'segmentation': previous}):
+        return baseline
+    # Rebuild the pre-upgrade candidate masks for this saved analysis. Never
+    # move a label or correction onto a different mask that reuses its ID.
+    pixels = analyze_pixels(baseline.original, image_name, ThresholdSegmenter(**previous, preserve_open_gaps=False),
+                            params['sigma_px'], params['min_area_px'], params['endpoint_exclusion_px'],
+                            params['exclusion_regions_xyxy'], params.get('boundary_margin_px', 0),
+                            exclude_boundary=params.get('exclude_boundary', True))
+    replay = calibrate_analysis(pixels, params['calibration_um_per_px'], render=False,
+                                min_length_nm=params.get('minimum_fiber_length_nm', MINIMUM_FIBER_LENGTH_NM),
+                                verification=VerificationSettings(**params.get('verification_settings', {})))
+    replay.parameters = {**params, **replay.parameters, 'retained_saved_segmentation': True}
+    return replay
 
 
 def masks_overlap(a, b):
@@ -79,24 +113,17 @@ def polygon_mask(points, shape):
 
 class ReviewSession:
     def __init__(self, baseline, store, image_name, source_sha='', filters=None, render=True):
+        self.source_baseline = baseline
+        self.image_key = image_identity(baseline.original)
+        baseline = reopen_saved_closing(baseline, store, self.image_key, image_name)
         self.baseline, self.store, self.image_name = baseline, store, image_name
         self.filters, self.render = filters, render
         self._mask_signature, self._label_cache = None, {}
         self._verification_key, self._verification_evidence = None, {}
-        self.image_key = image_identity(baseline.original)
-        parameters = {k: baseline.parameters[k] for k in PIXEL_SETTINGS}
-        margin = baseline.parameters.get('boundary_margin_px', 0)
-        if margin:
-            parameters['boundary_margin_px'] = margin
-        if not baseline.parameters.get('exclude_boundary', True):
-            parameters['exclude_boundary'] = False
-        if baseline.parameters.get('restored_boundary_pixels'):
-            # The preserved boundary mask may change component IDs. Never reuse
-            # decisions keyed to the previous morphology-only segmentation.
-            parameters['preserve_boundary_components'] = True
+        parameters = review_parameters(baseline)
         boundary_ids = baseline.table.loc[boundary_rows(baseline.table), 'fiber_id']
         self.boundary_mask = np.isin(baseline.labels, boundary_ids)
-        self.detected_shape = baseline.table.set_index('fiber_id').reindex(columns=FIELDS).to_dict('index')
+        self.detected_shape = baseline.table.set_index('fiber_id').reindex(columns=[*FIELDS, *DETECTION_FIELDS]).to_dict('index')
         slices = find_objects(baseline.labels)
         mask_signatures = {}
         for fiber_id in baseline.table.fiber_id:
@@ -129,7 +156,8 @@ class ReviewSession:
             measurement = {k: v for k, v in row.items() if k != 'calibration_um_per_px'}
             measurement['review_status'] = measurement.pop('baseline_review_status', row['review_status'])
             for name in ('length_excluded', 'morphology_excluded', 'morphology_reason',
-                         'verification_excluded', 'verification_pending', *VERIFICATION_FIELDS):
+                         'verification_excluded', 'verification_pending', 'verification_gate_status',
+                         'verification_gate_reason', *VERIFICATION_FIELDS):
                 measurement.pop(name, None)
             for name in DISTANCE_FIELDS:
                 measurement[name + '_px'] = measurement.pop(name + '_um') / calibration
@@ -176,7 +204,7 @@ class ReviewSession:
 
     @property
     def context(self):
-        policy = (':' + fingerprint(self.filters.parameters(), self.baseline.parameters['calibration_um_per_px'])[:16]
+        policy = (':' + fingerprint(VERIFICATION_VERSION, self.filters.parameters(), self.baseline.parameters['calibration_um_per_px'])[:16]
                   if self.filters is not None else '')
         return f'{self.analysis_key}:{self.revision}{policy}'
 
@@ -303,9 +331,9 @@ class ReviewSession:
         table = pd.DataFrame(rows) if rows else self.empty_table()
         settings = (self.filters.verification if self.filters is not None else
                     VerificationSettings(**b.parameters.get('verification_settings', {})))
-        verification_key = (signature, tuple(obj['fiber_id'] for obj in manuals), settings)
+        verification_key = (signature, tuple(obj['fiber_id'] for obj in manuals), settings, VERIFICATION_VERSION)
         if verification_key != self._verification_key:
-            if not manuals and b.parameters.get('verification_settings') == settings.parameters():
+            if not manuals and current_evidence(b, settings):
                 self._verification_evidence = b.table.set_index('fiber_id')[list(VERIFICATION_FIELDS)].to_dict('index')
             else:
                 self._verification_evidence = verify_candidates(
@@ -324,14 +352,26 @@ class ReviewSession:
                                           for row in table.to_dict('records')]
             override = table.manual_classification.eq('accepted') & table.included_in_measurement_statistics
             table['morphology_excluded'] = table.morphology_reason.ne('') & ~override
-            table['verification_excluded'] = table.verification_status.eq('low')
+            gates = [verification_gate(row, enabled=settings.enabled) for row in table.to_dict('records')]
+            status = pd.Series([gate[0] for gate in gates], index=table.index, dtype=str)
+            evidence_measurable = pd.Series([gate[1] for gate in gates], index=table.index, dtype=bool)
+            table['verification_gate_status'] = status
+            table['verification_gate_reason'] = ['' if gate[0] == 'high' else gate[2] for gate in gates]
+            table['verification_excluded'] = status.eq('low')
             excluded = automatic_exclusion_rows(table)
-            table['verification_reviewable'] = (table.verification_status.eq('intermediate')
+            table['verification_reviewable'] = (status.isin(('intermediate', 'unavailable'))
                 & table.measurement_status.eq('measurable') & table.automatic_classification.eq('accepted') & ~excluded)
             table['verification_pending'] = table.verification_reviewable & table.manual_classification.isna()
-            ineligible = excluded | table.verification_pending
+            table['manual_accept_eligible'] = (table.measurement_status.eq('measurable') & evidence_measurable
+                                               & ~table.length_excluded)
+            ineligible = excluded | ~evidence_measurable | (status.ne('high') & table.manual_classification.isna())
+            branch_edited = table.get('manual_branch_correction', pd.Series(False, index=table.index)).eq(True)
+            table['automatic_decision'] = np.select(
+                [excluded, table.measurement_status.ne('measurable') | status.ne('high')
+                 | branch_edited],
+                ['rejected', 'requires_review'], default=table.automatic_classification)
             table.loc[ineligible, 'review_status'] = 'review_required'
-            table.loc[ineligible, 'classification'] = 'rejected'
+            table.loc[ineligible & (table.manual_classification.ne('accepted') | excluded), 'classification'] = 'rejected'
             table.loc[ineligible, 'included_in_measurement_statistics'] = False
         table['review_state'] = review_states(table)
         table['review_approved'] = table.review_state.isin(('automatic_accepted', 'manual_accepted'))
@@ -376,6 +416,7 @@ class ReviewSession:
             id_labels = [self._label_cache[i] for i in sorted(selected)]
             annotation = None
         parameters = {**b.parameters, 'minimum_fiber_length_nm': self.minimum_length_um * 1000,
+                      'verification_version':VERIFICATION_VERSION,
                       'verification_settings':settings.parameters(),
                       'review': dict(analysis_key=self.analysis_key, image_key=self.image_key,
                       revision=self.revision, active_model=self.model['model_id'] if self.model else 'baseline',

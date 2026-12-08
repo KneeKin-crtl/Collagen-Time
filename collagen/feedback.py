@@ -150,6 +150,17 @@ class FeedbackStore:
         with self.connect() as con:
             return con.execute('SELECT 1 FROM analyses WHERE analysis_key=?', (key,)).fetchone() is not None
 
+    def has_review_for_settings(self, image_key, parameters):
+        with self.connect() as con:
+            rows = con.execute('''SELECT a.parameters FROM analyses a WHERE a.image_key=?
+                AND EXISTS (SELECT 1 FROM events e WHERE e.analysis_key=a.analysis_key)''', (image_key,)).fetchall()
+        # These two fields resolve detector-dependent identity differences.
+        # The exact mask signatures are still checked when the review opens.
+        identity = ('detected_mask_signature', 'preserve_boundary_components')
+        expected = dumps({k: v for k, v in parameters.items() if k not in identity})
+        return any(dumps({k: v for k, v in json.loads(row['parameters']).items() if k not in identity}) == expected
+                   for row in rows)
+
     def detected_mask_signatures(self, analysis_key):
         with self.connect() as con:
             rows = con.execute("SELECT fiber_id,bbox,mask FROM objects WHERE analysis_key=? AND kind='detected'",

@@ -43,6 +43,9 @@ def morphology_log(result):
 
 def verification_log(result):
     return result.table.reindex(columns=['image_id', 'fiber_id', 'object_source', *VERIFICATION_FIELDS,
+                                         'verification_gate_status', 'verification_gate_reason', 'automatic_classification',
+                                         'automatic_decision', 'automatic_exclusion_reason', 'included_in_measurement_statistics',
+                                         'candidate_threshold_px', 'candidate_morphology_added_px',
                                          'verification_excluded', 'verification_pending',
                                          'manual_classification', 'selection_override', 'review_status'])
 
