@@ -333,10 +333,11 @@ request = applied
 if job is not None:
     previous_review = st.session_state.get('_active_review')
     if previous_review is not None:
-        # Retain the selection widget value while its editor is unmounted.
-        selected_key = 'review-object-' + previous_review.analysis_key
-        if selected_key in st.session_state:
-            st.session_state[selected_key] = st.session_state[selected_key]
+        # Retain review widget values while their controls are unmounted.
+        review_keys = ('review-object-' + previous_review.analysis_key, 'review-summary-open', 'review-object-open')
+        for key in review_keys:
+            if key in st.session_state:
+                st.session_state[key] = st.session_state[key]
     with review_stage:
         st.info('Analysis is running. Follow its progress in Fiber Detection. Review and edits resume after the run.')
     with results_stage:

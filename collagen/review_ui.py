@@ -286,7 +286,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
             st.session_state[notice_key] = dict(level='warning', text=str(error))
         st.rerun()
 
-    with st.expander('Analysis summary details'):
+    with st.expander('Analysis summary details', key='review-summary-open', on_change='rerun'):
         st.json(result.summary)
         st.caption(f"Automatically excluded below minimum fiber length: {result.summary['length_excluded_count']}")
         st.caption(f"Automatically excluded by morphology: {result.summary['morphology_excluded_count']}")
@@ -300,7 +300,7 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
         if result.summary['accepted_pending_measurement_count']:
             st.warning('Some accepted objects cannot provide reliable complete measurements. Their original QC flags are retained. Outline a separated individual fiber if appropriate; accepting a merged or truncated object does not reconstruct its missing centerline.')
 
-    with st.expander('Review by object ID and save confirmations', expanded=False):
+    with st.expander('Review by object ID and save confirmations', key='review-object-open', on_change='rerun'):
         st.caption('Left-click the analysis image to accept and right-click to reject. Shift-click or use Object ID to inspect before deciding. A/R classifies the selected fiber, N advances, Ctrl+Z undoes and Ctrl+Y redoes.')
         if st.session_state.get(selected_key) is not None and st.session_state.get(selected_key) not in ids:
             st.session_state[selected_key] = None
