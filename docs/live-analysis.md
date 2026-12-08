@@ -12,6 +12,8 @@ The worker runs the existing scientific pipeline with a snapshot of the processi
 
 **Cancel Analysis** requests a stop between stages or candidates. A native image operation, a verification profile, or a database write already in progress can finish before the worker stops. The dashboard labels its last preview incomplete. The app retains the uploaded image, settings, and prior completed result. Manual review, segmentation editing, and quantitative exports become available when there is a completed result to use. Pause and resume are unavailable.
 
+In guided review, Undo and Redo update the review history and the next visible, unreviewed fiber selection together. If verification temporarily closes the review workspace, it reopens with that fiber selected as long as the fiber remains eligible.
+
 **Analysis Performance** shows stage durations, time spent skeletonizing and measuring, time in original-image verification, preview preparation time, and total elapsed processing time. Preview preparation runs on the UI thread and can overlap worker time. Its duration is not an estimate of the extra time added to an analysis.
 
 ## Measured performance

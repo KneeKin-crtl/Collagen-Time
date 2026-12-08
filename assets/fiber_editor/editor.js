@@ -707,7 +707,15 @@ $('resolve').onclick=()=>{
 };
 function moveHistory(action){
   if(!editable())return;
-  if(state.mode!=='branch'){enqueue(action);return;}
+  if(state.mode!=='branch'){
+    const hiddenStates=[
+      ['automatic_accepted',state.showAccepted],
+      ['needs_review',state.showReview],
+      ['automatic_rejected',state.showArtifacts],
+    ].filter(([,shown])=>!shown).map(([category])=>category);
+    enqueue(action,{guided:state.guided && state.mode==='review',view_mode:state.viewMode,hidden_states:hiddenStates});
+    return;
+  }
   const undo=action==='undo';
   const [from,to]=undo?[state.correctionUndo,state.correctionRedo]:[state.correctionRedo,state.correctionUndo];
   if(from.length){
@@ -1095,9 +1103,6 @@ window.addEventListener('message',async event=>{
         data.branch_preview?.fiber_id===state.selected){
       stageCleanup(data.branch_preview.cleanup_sections||[],state.inflight.cleanup_ratio);
     }
-    if(data.event_ok && state.guided && state.mode==='review' && ['undo','redo'].includes(state.inflight.action)){
-      state.reviewInitialized=false;state.syncCursorAfterRender=true;
-    }
     state.inflight=null;
   }
   if(state.policy!==data.policy_key){
@@ -1176,7 +1181,6 @@ window.addEventListener('message',async event=>{
     if(state.refocusAfterRender){state.refocusAfterRender=false;focusSelected();}
     if(state.repaintAfterReference){state.repaintAfterReference=false;paintRect([0,0,canvas.width,canvas.height]);points();}
     status(pending().length?saveStatus():state.exclusionNotice||state.correctionNotice||notice||'');
-    if(state.syncCursorAfterRender && !pending().length){state.syncCursorAfterRender=false;syncSelection();}
     window.maskEditor?.load();
     pump();
   }catch(error){if(id!==generation)return;ready=false;controls();status(error.message+' Review is disabled; refresh before editing.');}

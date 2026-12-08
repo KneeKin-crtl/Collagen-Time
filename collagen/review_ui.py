@@ -45,10 +45,12 @@ def visible_review_objects(table, view_mode, guided=False):
                  or (view_mode == 'review' and obj['needs_review']))]
 
 
-def next_review_object(table, selected=None, view_mode='all'):
+def next_review_object(table, selected=None, view_mode='all', *, hidden_states=(), hide_auto_exclusions=False):
     """Choose an unreviewed visible cursor target without changing decisions."""
     ids = sorted(obj['fiber_id'] for obj in visible_review_objects(table, view_mode, guided=True)
-                 if obj['fiber_id'] != selected and obj['manual'] is None)
+                 if obj['fiber_id'] != selected and obj['manual'] is None
+                 and obj['review_state'] not in hidden_states
+                 and not (hide_auto_exclusions and obj['morphology_excluded']))
     return next((fiber_id for fiber_id in ids if selected is not None and fiber_id > selected),
                 ids[0] if ids else None)
 
@@ -199,7 +201,8 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                              client_key=st.session_state[client_key], policy_key=policy_key,
                              geometry_key=str(review._mask_signature),
                              hide_auto_exclusions=hide_auto_exclusions,
-                             selection_request=st.session_state.get(selection_key),
+                             selection_request={**st.session_state.get(selection_key, {}),
+                                                'fiber_id': st.session_state.get(selected_key)},
                              **reference_payload(review),
                              ack_token=st.session_state.get(ack_key),
                              ack_fiber_id=st.session_state.get('review-object-' + key),
@@ -261,6 +264,17 @@ def reviewed_results(baseline, image_name, source_sha, filters=None, *, hide_aut
                     selected = int(versions.fiber_id.iloc[0]) if not versions.empty else root
                 st.session_state[selected_key] = selected
                 st.session_state[branch_key] = (review.context, review.correction_preview(selected))
+            elif selected and action in ('undo', 'redo') and event.get('guided') is True:
+                # Restore the guided cursor in the same reply as the history
+                # change, even if a verification run remounts the editor next.
+                review.refresh()
+                hidden = event.get('hidden_states', [])
+                view = event.get('view_mode')
+                st.session_state[selected_key] = next_review_object(
+                    review.result.table, view_mode=view if view in ('all', 'hide_auto', 'review') else 'all',
+                    hidden_states=hidden if isinstance(hidden, list) else (),
+                    hide_auto_exclusions=hide_auto_exclusions)
+                request_review_selection(selected_key, selection_key)
             if event.get('action') in ('toggle', 'accept', 'reject', 'outline'):
                 target = event.get('next_fiber_id') if 'next_fiber_id' in event else int(selected)
                 if target is not None and (isinstance(target, bool) or not isinstance(target, int)
